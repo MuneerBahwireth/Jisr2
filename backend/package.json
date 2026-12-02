@@ -1,0 +1,25 @@
+{
+  "name": "@jisr/backend",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test tests/*.test.js",
+    "db:migrate": "node scripts/migrate.js",
+    "db:check": "node scripts/check-db.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.30.0",
+    "@supabase/supabase-js": "^2.95.0",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.0",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

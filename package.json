@@ -1,0 +1,25 @@
+{
+  "name": "jisr-unified",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:frontend": "npm run dev --workspace @jisr/frontend",
+    "dev:backend": "npm run dev --workspace @jisr/backend",
+    "build": "npm run build --workspace @jisr/frontend",
+    "start": "node scripts/start.mjs",
+    "lint": "node --check frontend/server.js && node --check scripts/dev.mjs && node --check scripts/start.mjs && npm test",
+    "test": "npm run test --workspace @jisr/backend",
+    "db:migrate": "npm run db:migrate --workspace @jisr/backend",
+    "db:check": "npm run db:check --workspace @jisr/backend",
+    "admin:create": "node backend/scripts/create-admin.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

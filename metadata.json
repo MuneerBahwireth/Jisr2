@@ -1,0 +1,6 @@
+{
+  "name": "JISR Unified | جِسر الموحّدة",
+  "description": "منصة عربية موحّدة لربط الخريجين بسوق العمل عبر إثبات الكفاءة العملية والتقييم الذكي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
