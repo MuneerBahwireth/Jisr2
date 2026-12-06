@@ -6,13 +6,19 @@ import { AuthGate, Avatar, Button, PageHead } from '../components/UI.jsx';
 import { getSpecIcon } from '../utils/helpers.js';
 
 export function ProfilePage() {
-  const { user, specializations, setUser, notify, me, go, refreshMe } = useApp();
+  const { user, tracks, stacks, specializations, setUser, notify, me, go, refreshMe } = useApp();
   const [form, setForm] = useState(user || {});
+  const [activeTrackId, setActiveTrackId] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setForm(user || {});
-  }, [user]);
+    setForm(
+      user
+        ? { ...user, major: user.major === 'غير محدد' ? '' : user.major || '' }
+        : {}
+    );
+    setActiveTrackId(user?.selected_track_id || tracks[0]?.id || '');
+  }, [user, tracks]);
 
   if (!user) {
     return (
@@ -24,25 +30,42 @@ export function ProfilePage() {
         />
         <AuthGate
           title="عرّف الشركات بإمكاناتك"
-          description="أضف تخصصك وتخصصاتك التقنية، وخض الاختبار العملي لتصبح فرصتك القادمة أقرب."
+          description="أضف تخصصك وتقنياتك العملية، وخض الاختبار العملي لتصبح فرصتك القادمة أقرب."
         />
       </>
     );
   }
 
   const update = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const hasHierarchicalCatalog = tracks.length > 0 && stacks.length > 0;
+  const selectedTrackId = activeTrackId || tracks[0]?.id || '';
+  const selectedStacks = form.selected_stack_ids || [];
   const selectedSpecs = form.specializations || [];
+  const visibleTrackStacks = stacks.filter((st) => st.track_id === selectedTrackId);
 
   async function save(e) {
     e.preventDefault();
     setBusy(true);
     try {
+      const derivedLegacySpecs = hasHierarchicalCatalog
+        ? [
+            ...new Set([
+              ...selectedSpecs,
+              ...selectedStacks
+                .map((stId) => stacks.find((s) => s.id === stId)?.legacy_specialization_id)
+                .filter(Boolean),
+            ]),
+          ]
+        : selectedSpecs;
+
       const res = await apiPut('/profile', {
         name: form.name || '',
         major: form.major || '',
         city: form.city || '',
         bio: form.bio || '',
-        specializations: selectedSpecs,
+        specializations: derivedLegacySpecs,
+        selected_track_id: hasHierarchicalCatalog ? selectedTrackId || null : null,
+        selected_stack_ids: hasHierarchicalCatalog ? selectedStacks : [],
         visible: Boolean(form.visible),
         company: form.company || '',
       });
@@ -53,6 +76,29 @@ export function ProfilePage() {
       notify(err.message, 'error');
     } finally {
       setBusy(false);
+    }
+  }
+
+  const bestScoreRows = [];
+  if (user.role === 'graduate') {
+    const completed = (me?.attempts || []).filter((a) => a.status === 'passed' || a.status === 'failed');
+    const seenKeys = new Set();
+    for (const st of stacks) {
+      const best = completed
+        .filter((a) => a.stack_id === st.id)
+        .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0];
+      if (best) {
+        seenKeys.add(`stack:${st.id}`);
+        bestScoreRows.push({ key: `stack:${st.id}`, label: st.name_ar, score: best.skill_score });
+      }
+    }
+    for (const spec of specializations) {
+      const best = completed
+        .filter((a) => !a.stack_id && a.specialization_id === spec.id)
+        .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0];
+      if (best && !seenKeys.has(`spec:${spec.id}`)) {
+        bestScoreRows.push({ key: `spec:${spec.id}`, label: spec.name_ar, score: best.skill_score });
+      }
     }
   }
 
@@ -100,9 +146,8 @@ export function ProfilePage() {
 
             {user.role === 'graduate' && (
               <label className="full">
-                التخصص الجامعي
+                التخصص الجامعي (اختياري)
                 <input
-                  required
                   maxLength={120}
                   placeholder="مثال: علوم الحاسب"
                   value={form.major || ''}
@@ -138,33 +183,82 @@ export function ProfilePage() {
 
           {user.role === 'graduate' && (
             <>
-              <h3>التخصصات التقنية التي تطمح إليها</h3>
-              <p className="form-hint">اختر تخصصاً أو أكثر من التخصصات المفعّلة في المنصة.</p>
-              <div className="domain-choices">
-                {specializations.map((spec) => {
-                  const Icon = getSpecIcon(spec.icon);
-                  const checked = selectedSpecs.includes(spec.id);
-                  return (
-                    <label key={spec.id} className={checked ? 'selected' : ''}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          update(
-                            'specializations',
-                            checked
-                              ? selectedSpecs.filter((x) => x !== spec.id)
-                              : [...selectedSpecs, spec.id]
-                          )
-                        }
-                      />
-                      <Icon size={20} />
-                      {spec.name_ar}
-                      {checked && <Check size={16} />}
-                    </label>
-                  );
-                })}
-              </div>
+              <h3>المسار الرئيسي والتقنيات العملية</h3>
+              <p className="form-hint">
+                اختر المسار الهندسي الرئيسي ثم حدّد التقنيات الفعلية التي تتقنها وتستهدف اختبارها.
+              </p>
+
+              {hasHierarchicalCatalog ? (
+                <>
+                  <div className="auth-track-tabs" style={{ marginBottom: 12 }}>
+                    {tracks.map((tr) => (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        className={selectedTrackId === tr.id ? 'active' : ''}
+                        onClick={() => {
+                          setActiveTrackId(tr.id);
+                          update('selected_track_id', tr.id);
+                        }}
+                      >
+                        {tr.name_ar}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="domain-choices">
+                    {visibleTrackStacks.map((st) => {
+                      const Icon = getSpecIcon(st.icon);
+                      const checked = selectedStacks.includes(st.id);
+                      return (
+                        <label key={st.id} className={checked ? 'selected' : ''}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              update(
+                                'selected_stack_ids',
+                                checked
+                                  ? selectedStacks.filter((x) => x !== st.id)
+                                  : [...selectedStacks, st.id]
+                              )
+                            }
+                          />
+                          <Icon size={20} />
+                          {st.name_ar}
+                          {checked && <Check size={16} />}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <div className="domain-choices">
+                  {specializations.map((spec) => {
+                    const Icon = getSpecIcon(spec.icon);
+                    const checked = selectedSpecs.includes(spec.id);
+                    return (
+                      <label key={spec.id} className={checked ? 'selected' : ''}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            update(
+                              'specializations',
+                              checked
+                                ? selectedSpecs.filter((x) => x !== spec.id)
+                                : [...selectedSpecs, spec.id]
+                            )
+                          }
+                        />
+                        <Icon size={20} />
+                        {spec.name_ar}
+                        {checked && <Check size={16} />}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
 
               <label className="visibility-choice">
                 <input
@@ -209,24 +303,14 @@ export function ProfilePage() {
                 : 'كل اختبار عملي تجتازه بدرجة 70 فأعلى يوثّق كفاءتك أمام الشركات.'}
             </p>
 
-            {user.role === 'graduate' &&
-              specializations.map((spec) => {
-                const best = (me?.attempts || [])
-                  .filter(
-                    (a) =>
-                      a.specialization_id === spec.id &&
-                      (a.status === 'passed' || a.status === 'failed')
-                  )
-                  .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0];
-                return best ? (
-                  <div className="score-item" key={spec.id}>
-                    <span>{spec.name_ar}</span>
-                    <b className={best.skill_score >= 70 ? 'text-green' : 'text-orange'}>
-                      {best.skill_score}%
-                    </b>
-                  </div>
-                ) : null;
-              })}
+            {bestScoreRows.map((row) => (
+              <div className="score-item" key={row.key}>
+                <span>{row.label}</span>
+                <b className={`${row.score >= 70 ? 'text-green' : 'text-orange'} tabular-nums`}>
+                  {row.score}%
+                </b>
+              </div>
+            ))}
 
             <Button
               variant="secondary"
@@ -237,7 +321,7 @@ export function ProfilePage() {
               {user.role === 'company'
                 ? 'اكتشف المواهب'
                 : user.role === 'admin'
-                  ? 'إدارة التخصصات'
+                  ? 'إدارة التقنيات'
                   : 'قيّم مهاراتك عملياً'}
               <ArrowLeft size={16} />
             </Button>

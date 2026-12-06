@@ -40,7 +40,7 @@ export function Sidebar() {
     : isAdmin
       ? [
           ['home', 'نظرة عامة', LayoutDashboard],
-          ['admin', 'إدارة التخصصات والبرومبت', SlidersHorizontal],
+          ['admin', 'لوحة الإدارة والتحكم', SlidersHorizontal],
           ['opportunities', 'اكتشف الفرص', BriefcaseBusiness],
           ['profile', 'ملفي', UserRound],
         ]
@@ -141,6 +141,18 @@ export function Sidebar() {
             </div>
           )}
 
+          {!isAdmin && (
+            <button
+              type="button"
+              className={`nav-item help-nav ${view === 'admin' ? 'active' : ''}`}
+              onClick={() => go('admin')}
+            >
+              <SlidersHorizontal size={19} />
+              <span>بوابة الإدارة</span>
+              <ArrowUpLeft size={16} />
+            </button>
+          )}
+
           <button
             type="button"
             className="nav-item help-nav"
@@ -191,7 +203,7 @@ const BREADCRUMB_MAP = {
   saved: 'الفرص المحفوظة',
   candidates: 'مساحة الشركات',
   company: 'فرص شركتي',
-  admin: 'إدارة التخصصات والبرومبت',
+  admin: 'لوحة الإدارة والتحكم',
   help: 'المساعدة',
 };
 

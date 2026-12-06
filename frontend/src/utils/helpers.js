@@ -34,6 +34,26 @@ export const TASK_FORMAT_FILENAMES = {
   ai_architecture: 'ai-pipeline.ts',
 };
 
+export const LANGUAGE_MODE_LABELS = {
+  php: 'PHP / Laravel',
+  javascript: 'JavaScript / React / Node.js',
+  typescript: 'TypeScript',
+  python: 'Python',
+  sql: 'SQL / Data',
+  design: 'مواصفات تصميم UI/UX',
+  marketing: 'خطة تسويق ونمو',
+};
+
+export const LANGUAGE_MODE_FILENAMES = {
+  php: { part1: 'debug_fix.php', part2: 'feature.php' },
+  javascript: { part1: 'debug_fix.jsx', part2: 'feature.js' },
+  typescript: { part1: 'debug_fix.ts', part2: 'feature.ts' },
+  python: { part1: 'debug_fix.py', part2: 'feature.py' },
+  sql: { part1: 'debug_fix.sql', part2: 'query.sql' },
+  design: { part1: 'audit_fix.md', part2: 'design_system.md' },
+  marketing: { part1: 'audit_fix.md', part2: 'growth_plan.md' },
+};
+
 export const TASK_FORMAT_COLORS = {
   code: 'blue',
   data_analysis: 'purple',
@@ -67,6 +87,22 @@ export function specializationName(id, specializations = []) {
   return specializations.find((s) => s.id === id)?.name_ar || id;
 }
 
+export function trackName(trackId, tracks = []) {
+  if (!trackId) return '';
+  return tracks.find((t) => t.id === trackId)?.name_ar || trackId;
+}
+
+export function stackName(stackId, stacks = [], fallbackSpecId = '', specializations = []) {
+  if (stackId) {
+    const found = stacks.find((s) => s.id === stackId);
+    if (found) return found.name_ar;
+  }
+  if (fallbackSpecId) {
+    return specializationName(fallbackSpecId, specializations);
+  }
+  return stackId || '';
+}
+
 export function calculateIntegrityLevel(tabSwitches = 0, pasteAttempts = 0) {
   const tabs = Math.max(0, Number(tabSwitches) || 0);
   const pastes = Math.max(0, Number(pasteAttempts) || 0);
@@ -90,15 +126,67 @@ export function formatCountdown(remainingMs) {
   return { days, hours, minutes, seconds };
 }
 
+export function formatDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('ar-SA', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+}
+
 export function getSpecializationAttemptSummary(attempts = [], specializationId, nowMs = Date.now()) {
   const relevant = attempts
     .filter((a) => a.specialization_id === specializationId)
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-  const active = relevant.find((a) => a.status === 'in_progress' || a.status === 'awaiting_defense') || null;
-  const passed = relevant
-    .filter((a) => a.status === 'passed')
-    .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0] || null;
+  const active =
+    relevant.find(
+      (a) => a.status === 'mcq_in_progress' || a.status === 'in_progress' || a.status === 'awaiting_defense'
+    ) || null;
+  const passed =
+    relevant
+      .filter((a) => a.status === 'passed')
+      .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0] || null;
+  const latest = relevant[0] || null;
+
+  let isLocked = false;
+  let remainingMs = 0;
+  let lockedUntil = null;
+  if (!active && latest && latest.status === 'failed' && latest.locked_until) {
+    remainingMs = Math.max(0, new Date(latest.locked_until).getTime() - nowMs);
+    if (remainingMs > 0) {
+      isLocked = true;
+      lockedUntil = latest.locked_until;
+    }
+  }
+
+  return {
+    attempts: relevant,
+    active,
+    passed,
+    latest,
+    isLocked,
+    remainingMs,
+    lockedUntil,
+  };
+}
+
+export function getStackAttemptSummary(attempts = [], stackId, nowMs = Date.now()) {
+  const relevant = attempts
+    .filter((a) => a.stack_id === stackId)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+  const active =
+    relevant.find(
+      (a) => a.status === 'mcq_in_progress' || a.status === 'in_progress' || a.status === 'awaiting_defense'
+    ) || null;
+  const passed =
+    relevant
+      .filter((a) => a.status === 'passed')
+      .sort((a, b) => (b.skill_score || 0) - (a.skill_score || 0))[0] || null;
   const latest = relevant[0] || null;
 
   let isLocked = false;
@@ -124,8 +212,14 @@ export function getSpecializationAttemptSummary(attempts = [], specializationId,
 }
 
 export const SOLUTION_MIN_DELTA = 20;
+export const PART1_MIN_DELTA = 10;
+export const PART2_MIN_DELTA = 20;
 export const UNMODIFIED_STARTER_ERROR =
   'لم تقم بتعديل الكود الابتدائي بعد؛ أضف حلك العملي أولاً (20 حرفاً إضافية على الأقل)';
+export const PART1_UNMODIFIED_ERROR =
+  'لم تقم بإصلاح الكود المعطوب في الجزء الأول بعد؛ عدّل الكود لإصلاح الخلل أولاً (10 أحرف فعلية على الأقل).';
+export const PART2_UNMODIFIED_ERROR =
+  'لم تقم ببناء الميزة المطلوبة في الجزء الثاني بعد؛ أضف حلك العملي أولاً (20 حرفاً إضافية على الأقل).';
 
 function normalizeForDiff(text) {
   return String(text || '')

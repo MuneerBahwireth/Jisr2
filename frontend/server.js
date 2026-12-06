@@ -24,8 +24,13 @@ app.disable('x-powered-by');
 app.set('trust proxy', 'loopback');
 
 app.use((req, res, next) => {
+  if (req.path === '/healthz') {
+    return res.status(200).json({ status: 'ok' });
+  }
   const host = req.hostname?.toLowerCase();
-  const isCloudRun = Boolean(process.env.APP_URL) && Boolean(host && host.endsWith('.run.app'));
+  const isCloudRunEnv = Boolean(process.env.K_SERVICE || process.env.K_REVISION);
+  const isCloudRun =
+    (Boolean(process.env.APP_URL) || isCloudRunEnv) && Boolean(host && host.endsWith('.run.app'));
   if (!host || (!localHosts.has(host) && !envHosts.has(host) && !isCloudRun)) {
     return res.status(403).send('Host not allowed');
   }
@@ -62,6 +67,6 @@ app.get('/{*splat}', (_req, res) => {
   res.sendFile(resolve(root, 'dist/index.html'));
 });
 
-const port = Number(process.env.FRONTEND_PORT || 3000);
+const port = Number(process.env.FRONTEND_PORT || process.env.PORT || 3000);
 const host = process.env.FRONTEND_HOST || '0.0.0.0';
 app.listen(port, host, () => console.log(`JISR Unified frontend ready on ${host}:${port}`));

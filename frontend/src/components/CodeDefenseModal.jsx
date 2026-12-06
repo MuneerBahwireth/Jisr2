@@ -17,6 +17,7 @@ export function CodeDefenseModal({
   isEvaluating,
   question,
   targetedHint,
+  targetedPart = null,
   usedFallbackQuestion,
   initialRemainingSec = DEFENSE_DURATION_SEC,
   initialAnswer = '',
@@ -135,6 +136,12 @@ export function CodeDefenseModal({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - secondsLeft / DEFENSE_DURATION_SEC);
   const ringStroke = secondsLeft <= 15 ? '#c75d42' : secondsLeft <= 30 ? '#d68059' : '#3d695b';
+  const targetedPartLabel =
+    targetedPart === 'part1'
+      ? 'سؤال حول الجزء الأول: التشخيص والإصلاح'
+      : targetedPart === 'part2'
+        ? 'سؤال حول الجزء الثاني: البناء العملي'
+        : '';
 
   return (
     <Modal wide locked className="exam-modal">
@@ -229,7 +236,12 @@ export function CodeDefenseModal({
             )}
 
             <div className="defense-question-box">
-              <span className="eyebrow">السؤال المخصص لحلك:</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="eyebrow">السؤال المخصص لحلك:</span>
+                {targetedPartLabel && (
+                  <span className="badge info">{targetedPartLabel}</span>
+                )}
+              </div>
               <p>{question}</p>
               {targetedHint && <span className="defense-hint">محور التقييم: {targetedHint}</span>}
             </div>

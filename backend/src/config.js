@@ -24,6 +24,8 @@ const ALLOWED_ENV_KEYS = [
   'SESSION_COOKIE_SAME_SITE',
   'ENABLE_DEMO_TOOLS',
   'ADMIN_DEMO_PASSWORD',
+  'ADMIN_EMAILS',
+  'ADMIN_ACCESS_KEY',
 ];
 
 const envCandidates = [
@@ -44,7 +46,7 @@ for (const envFile of envCandidates) {
 
 export function parseTrustProxy(raw, env = process.env) {
   const effectiveRaw = raw !== undefined ? raw : env?.TRUST_PROXY;
-  const fallback = env?.VERCEL === '1' ? '1' : 'loopback';
+  const fallback = env?.VERCEL === '1' || Boolean(env?.K_SERVICE) ? '1' : 'loopback';
   const value = (effectiveRaw ?? fallback).trim();
   if (!value || value.toLowerCase() === 'false' || value === '0') return false;
   if (value.toLowerCase() === 'true') return true;

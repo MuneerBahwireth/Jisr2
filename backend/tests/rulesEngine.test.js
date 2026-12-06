@@ -3,16 +3,22 @@ import assert from 'node:assert/strict';
 import {
   AUTO_SUBMIT_DEFENSE_TEXT,
   PASS_SCORE_THRESHOLD,
+  analyzeCodeDelta,
   calculateIntegrityLevel,
   calculateLockedUntil,
   clampScore,
   computeElapsedSeconds,
+  computeWeightedSkillScore,
   determinePassStatus,
+  extractCodeDelta,
   filterAndSortQualifiedCandidates,
   getRetakeLockStatus,
+  gradeMcqAnswers,
   normalizeRemedialDays,
   pickNonRepeatingFallbackTask,
+  selectNextCompetencies,
   validateDefenseAnswer,
+  validateMultiPartSubmission,
   validateSolutionSubmission,
   validateSpecializationForm,
 } from '../src/rulesEngine.js';
@@ -194,4 +200,124 @@ test('ISS-05: fallback task picker diversifies initial tasks across distinct use
   }
   assert.ok(pickedTags.size >= 3, `Expected diverse first tasks, got ${[...pickedTags].join(', ')}`);
 });
+
+test('v2.0: selectNextCompetencies avoids previously tested competencies and recycles oldest when exhausted', () => {
+  const pool = [
+    { id: 'c1', title_ar: 'كفاءة 1', tag: 'comp_a' },
+    { id: 'c2', title_ar: 'كفاءة 2', tag: 'comp_b' },
+    { id: 'c3', title_ar: 'كفاءة 3', tag: 'comp_c' },
+    { id: 'c4', title_ar: 'كفاءة 4', tag: 'comp_d' },
+  ];
+
+  // Attempt 1 with comp_a, comp_b already tested -> must pick comp_c, comp_d
+  const next = selectNextCompetencies(pool, ['comp_a', 'comp_b'], 2);
+  assert.equal(next.length, 2);
+  assert.deepEqual(
+    next.map((c) => c.tag).sort(),
+    ['comp_c', 'comp_d']
+  );
+
+  // All tested (comp_a, comp_b oldest, comp_c, comp_d newest) -> must recycle oldest (comp_a, comp_b)
+  const recycled = selectNextCompetencies(pool, ['comp_a', 'comp_b', 'comp_c', 'comp_d'], 2);
+  assert.equal(recycled.length, 2);
+  assert.deepEqual(
+    recycled.map((c) => c.tag),
+    ['comp_a', 'comp_b']
+  );
+});
+
+test('v2.0: gradeMcqAnswers grades deterministically on server and treats null/unanswered as incorrect', () => {
+  const questions = Array.from({ length: 10 }, (_, idx) => ({
+    id: `q${idx + 1}`,
+    correct_index: idx % 4,
+  }));
+
+  const answers = questions.map((q, idx) => ({
+    question_id: q.id,
+    selected_index: idx < 8 ? q.correct_index : idx === 8 ? null : (q.correct_index + 1) % 4,
+    time_spent_sec: 12,
+  }));
+
+  const graded = gradeMcqAnswers(questions, answers);
+  assert.equal(graded.totalCount, 10);
+  assert.equal(graded.correctCount, 8);
+  assert.equal(graded.mcqScore, 80);
+});
+
+test('v2.0: computeWeightedSkillScore enforces exact 20/25/40/15 formula and 70 pass boundary', () => {
+  // 80*0.20 (16) + 70*0.25 (17.5) + 90*0.40 (36) + 60*0.15 (9) = 78.5 -> Math.round = 79
+  const res = computeWeightedSkillScore({
+    mcqScore: 80,
+    mcqCorrectCount: 8,
+    debuggingRaw: 70,
+    implementationRaw: 90,
+    defenseRaw: 60,
+  });
+  assert.equal(res.skillScore, 79);
+  assert.equal(determinePassStatus(res.skillScore), 'passed');
+  assert.equal(res.scoresBreakdown.mcq.raw, 80);
+  assert.equal(res.scoresBreakdown.implementation.raw, 90);
+
+  // Boundary failure: 60*0.20 (12) + 70*0.25 (17.5) + 70*0.40 (28) + 70*0.15 (10.5) = 68 -> failed
+  const failed = computeWeightedSkillScore({
+    mcqScore: 60,
+    mcqCorrectCount: 6,
+    debuggingRaw: 70,
+    implementationRaw: 70,
+    defenseRaw: 70,
+  });
+  assert.equal(failed.skillScore, 68);
+  assert.equal(determinePassStatus(failed.skillScore), 'failed');
+});
+
+test('v2.0: validateMultiPartSubmission enforces Part 1 (>=10 chars) and Part 2 (>=20 chars) diff guards', () => {
+  const buggy = 'function bug(x) { return x; }';
+  const starter = 'function buildFeature(items) { return []; }';
+
+  // Part 1 unchanged -> rejected
+  const badP1 = validateMultiPartSubmission({
+    part1Code: buggy,
+    part1BuggyCode: buggy,
+    part2Code: `${starter}\nfunction helper(a) { return a.filter(Boolean).map((v) => v * 2); }`,
+    part2StarterCode: starter,
+  });
+  assert.equal(badP1.isValid, false);
+  assert.equal(badP1.part, 'part1');
+
+  // Part 2 unchanged -> rejected
+  const badP2 = validateMultiPartSubmission({
+    part1Code: 'function bug(x) { if (!x) return 0; return x + 100; }',
+    part1BuggyCode: buggy,
+    part2Code: starter,
+    part2StarterCode: starter,
+  });
+  assert.equal(badP2.isValid, false);
+  assert.equal(badP2.part, 'part2');
+
+  // Both genuinely modified -> valid
+  const good = validateMultiPartSubmission({
+    part1Code: 'function bug(x) { if (!x) return 0; return x + 100; }',
+    part1BuggyCode: buggy,
+    part2Code: `${starter}\nfunction helper(a) { return a.filter(Boolean).map((v) => v * 2); }`,
+    part2StarterCode: starter,
+  });
+  assert.equal(good.isValid, true);
+});
+
+test('extractCodeDelta isolates graduate additions from starter code and analyzeCodeDelta detects random gibberish', () => {
+  const starter = 'function calcTotal(items) {\n  return 0;\n}';
+  const realSubmitted = `${starter}\nconst clean = items.filter(Boolean);\nreturn clean.reduce((sum, item) => sum + item.price, 0);`;
+  const realDelta = extractCodeDelta(realSubmitted, starter);
+  assert.equal(realDelta.addedLines.some((l) => l.includes('calcTotal')), false);
+  assert.ok(realDelta.addedText.includes('clean.reduce'));
+  assert.equal(analyzeCodeDelta(realDelta.addedText, 'code').isLikelyNonCode, false);
+
+  const gibberishSubmitted = `${starter}\nksjdhfkjsdhfkjsdhfkjsdhf`;
+  const gibDelta = extractCodeDelta(gibberishSubmitted, starter);
+  assert.equal(gibDelta.addedLines.some((l) => l.includes('calcTotal')), false);
+  assert.ok(gibDelta.addedText.includes('ksjdhfkjsdhfkjsdhfkjsdhf'));
+  assert.equal(analyzeCodeDelta(gibDelta.addedText, 'code').isLikelyNonCode, true);
+});
+
+
 

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowLeft,
   Building2,
-  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -22,7 +21,6 @@ export function AuthModal() {
     authModal,
     setAuthModal,
     bootstrap,
-    specializations,
     setUser,
     refreshBootstrap,
     refreshMe,
@@ -32,7 +30,6 @@ export function AuthModal() {
 
   const [mode, setMode] = useState('register');
   const [role, setRole] = useState('graduate');
-  const [chosenSpecs, setChosenSpecs] = useState([]);
   const [emailInput, setEmailInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,7 +46,6 @@ export function AuthModal() {
     if (!authModal) return;
     setMode(authModal.mode || 'register');
     setRole(authModal.role || 'graduate');
-    setChosenSpecs([]);
     setEmailInput('');
     setError('');
     setFieldErrors({});
@@ -89,15 +85,6 @@ export function AuthModal() {
           errors.company = 'يرجى إدخال اسم الشركة (حرفين على الأقل).';
         }
       }
-      if (role === 'graduate') {
-        const major = String(fields.major || '').trim();
-        if (major.length < 2) {
-          errors.major = 'يرجى إدخال التخصص الجامعي.';
-        }
-        if (chosenSpecs.length === 0) {
-          errors.specializations = 'يرجى اختيار تخصص تقني واحد على الأقل قبل إنشاء الحساب.';
-        }
-      }
     }
 
     if (!email) {
@@ -134,7 +121,6 @@ export function AuthModal() {
           ? {
               ...fields,
               role,
-              specializations: role === 'graduate' ? chosenSpecs : [],
             }
           : {
               email: fields.email,
@@ -350,59 +336,6 @@ export function AuthModal() {
             </span>
           )}
         </label>
-
-        {mode === 'register' && role === 'graduate' && (
-          <>
-            <label>
-              التخصص الجامعي
-              <input
-                name="major"
-                placeholder="مثال: علوم الحاسب"
-                maxLength={120}
-                aria-invalid={Boolean(fieldErrors.major)}
-                onChange={() => clearFieldError('major')}
-              />
-              {fieldErrors.major && (
-                <span className="field-error" role="alert">
-                  {fieldErrors.major}
-                </span>
-              )}
-            </label>
-
-            <label className="label-only">
-              تخصصاتك التقنية <small>اختر تخصصاً واحداً على الأقل</small>
-            </label>
-
-            <div className="auth-domain-choices">
-              {specializations.map((spec) => {
-                const selected = chosenSpecs.includes(spec.id);
-                return (
-                  <label className={selected ? 'selected' : ''} key={spec.id}>
-                    <input
-                      type="checkbox"
-                      checked={selected}
-                      onChange={() => {
-                        clearFieldError('specializations');
-                        setChosenSpecs((prev) =>
-                          prev.includes(spec.id)
-                            ? prev.filter((x) => x !== spec.id)
-                            : [...prev, spec.id]
-                        );
-                      }}
-                    />
-                    {spec.name_ar}
-                    {selected && <Check size={13} />}
-                  </label>
-                );
-              })}
-            </div>
-            {fieldErrors.specializations && (
-              <span className="field-error" role="alert" style={{ marginTop: 6 }}>
-                {fieldErrors.specializations}
-              </span>
-            )}
-          </>
-        )}
 
         {error && (
           <div role="alert" className="form-error">

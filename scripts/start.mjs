@@ -1,44 +1,30 @@
-import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import '../backend/src/config.js';
+import { createStore } from '../backend/src/store.js';
+import { createApp } from '../backend/src/app.js';
 
-const isWindows = process.platform === 'win32';
+const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const frontendDistDir = resolve(rootDir, 'frontend/dist');
+const staticDir = existsSync(resolve(frontendDistDir, 'index.html')) ? frontendDistDir : null;
 
-const backendPort = process.env.BACKEND_PORT || '3001';
-const frontendPort = process.env.FRONTEND_PORT || process.env.PORT || '3000';
-const backendUrl = process.env.BACKEND_URL || `http://127.0.0.1:${backendPort}`;
-
-const children = [
-  spawn(process.execPath, ['backend/src/index.js'], {
-    stdio: 'inherit',
-    env: { ...process.env, PORT: backendPort },
-  }),
-  spawn(process.execPath, ['frontend/server.js'], {
-    stdio: 'inherit',
-    env: { ...process.env, FRONTEND_PORT: frontendPort, BACKEND_URL: backendUrl },
-  }),
-];
-
-let stopping = false;
-function stop() {
-  if (stopping) return;
-  stopping = true;
-  for (const child of children) {
-    if (child.exitCode === null) {
-      if (isWindows && child.pid) {
-        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-      } else {
-        child.kill('SIGTERM');
-      }
-    }
-  }
+if (!staticDir) {
+  console.warn('[JISR] frontend/dist/index.html not found — serving API and health endpoints only');
 }
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, stop);
-}
+const port = Number(process.env.PORT || process.env.FRONTEND_PORT || 3000);
+const host = process.env.FRONTEND_HOST || '0.0.0.0';
 
-for (const child of children) {
-  child.on('exit', (code) => {
-    stop();
-    if (code && !process.exitCode) process.exitCode = code;
+const store = createStore();
+const app = createApp({ store, staticDir });
+
+const server = app.listen(port, host, () => {
+  console.log(`JISR Unified server listening on ${host}:${port}`);
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    server.close(() => process.exit(0));
   });
 }

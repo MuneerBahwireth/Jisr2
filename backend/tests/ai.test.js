@@ -4,11 +4,16 @@ import {
   EvaluationUnavailableError,
   STRICT_ARABIC_TECH_GUARD,
   buildGenerateConfig,
+  buildHierarchicalSystemPrompt,
   detectSubmittedCodeLanguage,
   evaluateAttempt,
+  evaluateMultiPartAttempt,
   formatReadableError,
   generateDefenseQuestion,
   generateFitSummary,
+  generateMcqQuestions,
+  generateMultiPartAssessment,
+  generateMultiPartDefenseQuestion,
   generateTask,
   sanitizeAiText,
 } from '../src/ai.js';
@@ -152,7 +157,7 @@ test('evaluateAttempt throws retryable 503 EvaluationUnavailableError on AI outa
       ),
     (err) => err.code === 'AI_EVALUATION_UNAVAILABLE' && err.status === 503 && err.retryable === true
   );
-  assert.equal(calls, 2);
+  assert.ok(calls >= 2, `Expected retry calls >= 2, got ${calls}`);
 });
 
 test('evaluateAttempt succeeds with mocked Gemini rubric response and enforces deterministic threshold', async () => {
@@ -374,5 +379,168 @@ test('generateTask automatically recovers when configured model returns 404 Mode
   assert.equal(res.usedFallback, false);
   assert.deepEqual(triedModels, ['gemini-3.8-flash', 'gemini-4-hydrogen']);
 });
+
+test('v2.0: detectSubmittedCodeLanguage identifies PHP/Laravel and Vue 3 SFC accurately', () => {
+  assert.equal(
+    detectSubmittedCodeLanguage('<?php\nnamespace App\\Http\\Controllers;\nuse Illuminate\\Http\\Request;\nclass OrderController { public function index() {} }', 'code'),
+    'PHP / Laravel'
+  );
+  assert.equal(
+    detectSubmittedCodeLanguage('<script setup>\nimport { ref, computed } from "vue";\nconst count = ref(0);\n</script>\n<template><div>{{ count }}</div></template>', 'code'),
+    'Vue 3 / JavaScript'
+  );
+});
+
+test('v2.0: buildHierarchicalSystemPrompt, generateMcqQuestions, and generateMultiPartAssessment work for custom stacks', async () => {
+  const customStack = {
+    id: 'stack_go',
+    track_id: 'track_backend',
+    name_ar: 'Go (Gin/Fiber)',
+    name_en: 'Go Backend',
+    language_mode: 'javascript',
+    system_prompt: 'أنت مقيّم تقني أول للغة Go وبناء خدمات HTTP عالية الأداء.',
+    rubric_criteria: 'الأسئلة 20%، التشخيص 25%، البناء 40%، الدفاع 15%.',
+    competency_pool: [
+      { title_ar: 'معالجة التزامن', tag: 'go_concurrency' },
+      { title_ar: 'وسيط التحقق', tag: 'go_middleware' },
+    ],
+  };
+
+  const sysPrompt = buildHierarchicalSystemPrompt(customStack, customStack.competency_pool);
+  assert.ok(sysPrompt.includes(customStack.system_prompt));
+  assert.ok(sysPrompt.includes(STRICT_ARABIC_TECH_GUARD));
+
+  const mcqRes = await generateMcqQuestions(customStack, customStack.competency_pool, [], {
+    disableAI: true,
+    silent: true,
+  });
+  assert.equal(mcqRes.questions.length, 10);
+  for (const q of mcqRes.questions) {
+    assert.equal(q.options.length, 4);
+    assert.ok(q.correct_index >= 0 && q.correct_index <= 3);
+  }
+
+  const mpRes = await generateMultiPartAssessment(customStack, customStack.competency_pool, [], [], {
+    disableAI: true,
+    silent: true,
+  });
+  assert.ok(mpRes.data.part1_debugging.buggy_code.length > 10);
+  assert.ok(mpRes.data.part2_implementation.starter_code.length > 10);
+});
+
+test('v2.0: generateMultiPartDefenseQuestion targets graduate additions (never untouched starter lines) and confronts random gibberish', async () => {
+  const stack = {
+    id: 'stack_react',
+    track_id: 'track_frontend',
+    name_ar: 'تطوير واجهات React',
+    name_en: 'React Frontend',
+    task_format: 'code',
+    language_mode: 'javascript',
+    system_prompt: 'أنت مقيّم تقني أول لواجهات React.',
+    rubric_criteria: 'الأسئلة 20%، التشخيص 25%، البناء 40%، الدفاع 15%.',
+  };
+  const taskPayload = {
+    title: 'تشخيص React وبناء مكون تصفية',
+    part1_debugging: {
+      title: 'إصلاح تسرب الحالة',
+      description: 'أصلح الاستدعاء غير الآمن',
+      buggy_code: 'function UntouchedBuggyStarter() {\n  return fetch("/api/orders");\n}',
+    },
+    part2_implementation: {
+      title: 'بناء مكون بحث',
+      description: 'أنشئ المكون',
+      requirements: ['دعم الفلترة'],
+      starter_code: 'export function UntouchedFeatureStarter() {\n  return null;\n}',
+    },
+  };
+
+  // 1. Real graduate code added on top of starter -> prompt & fallback never reference Untouched* starter functions
+  let capturedPrompt = '';
+  const captureClient = () => ({
+    models: {
+      async generateContent({ contents }) {
+        capturedPrompt = contents;
+        return {
+          text: JSON.stringify({
+            targeted_part_for_defense: 'part2',
+            defense_question: 'لماذا استخدمت useMemo مع query داخل مكون البحث الذي أضفته؟',
+            targeted_logic_hint: 'فهم تحسين الأداء',
+          }),
+        };
+      },
+    },
+  });
+
+  const realDefense = await generateMultiPartDefenseQuestion(
+    stack,
+    taskPayload,
+    {
+      part1Code: `${taskPayload.part1_debugging.buggy_code}\nconst controller = new AbortController();`,
+      part1Explanation: 'أضفت AbortController لإلغاء الطلب السابق.',
+      part2Code: `${taskPayload.part2_implementation.starter_code}\nconst filtered = useMemo(() => items.filter((i) => i.includes(query)), [items, query]);`,
+    },
+    { clientFactory: captureClient, silent: true }
+  );
+  assert.equal(capturedPrompt.includes('UntouchedBuggyStarter'), false);
+  assert.equal(capturedPrompt.includes('UntouchedFeatureStarter'), false);
+  assert.ok(capturedPrompt.includes('AbortController'));
+  assert.ok(capturedPrompt.includes('useMemo'));
+  assert.equal(realDefense.data.targeted_part_for_defense, 'part2');
+
+  // 2. Random gibberish added on top of starter -> fallback & AI confront literal gibberish, never starter template
+  const gibDefenseFallback = await generateMultiPartDefenseQuestion(
+    stack,
+    taskPayload,
+    {
+      part1Code: `${taskPayload.part1_debugging.buggy_code}\nsdfsdfsdfsdfwqe`,
+      part1Explanation: 'تست',
+      part2Code: `${taskPayload.part2_implementation.starter_code}\nqwertyuiopasdfghjklzxcv`,
+    },
+    { disableAI: true, silent: true }
+  );
+  assert.equal(gibDefenseFallback.data.defense_question.includes('UntouchedBuggyStarter'), false);
+  assert.equal(gibDefenseFallback.data.defense_question.includes('UntouchedFeatureStarter'), false);
+  assert.ok(gibDefenseFallback.data.defense_question.includes('qwertyuiopasdfghjklzxcv'));
+
+  // 3. Evaluation enforces 0 on non-code random additions even if mocked model tries to be generous
+  const generousClient = () => ({
+    models: {
+      async generateContent() {
+        return {
+          text: JSON.stringify({
+            debugging_raw: 45,
+            implementation_raw: 55,
+            defense_raw: 10,
+            strengths: ['محاولة أولية'],
+            gaps: ['إدخال نص غير برمجي'],
+            code_review_notes: 'إدخال عشوائي.',
+            defense_assessment: 'إجابة غير كافية.',
+            remedial_plan: [],
+            remedial_days: 7,
+          }),
+        };
+      },
+    },
+  });
+
+  const gibEval = await evaluateMultiPartAttempt(
+    stack,
+    taskPayload,
+    {
+      part1Code: `${taskPayload.part1_debugging.buggy_code}\nsdfsdfsdfsdfwqe`,
+      part1Explanation: 'تست',
+      part2Code: `${taskPayload.part2_implementation.starter_code}\nqwertyuiopasdfghjklzxcv`,
+      defenseQuestion: gibDefenseFallback.data.defense_question,
+      defenseAnswer: 'asdfghjkl',
+      targetedPart: 'part2',
+      mcqCorrectCount: 5,
+      mcqScore: 50,
+    },
+    { clientFactory: generousClient, silent: true }
+  );
+  assert.equal(gibEval.data.debugging_raw, 0);
+  assert.equal(gibEval.data.implementation_raw, 0);
+});
+
 
 

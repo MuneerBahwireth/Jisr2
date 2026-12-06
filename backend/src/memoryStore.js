@@ -1,4 +1,11 @@
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
+import {
+  seedTechStacks,
+  seedTracks,
+  seedV2DemoAccounts,
+  seedV2McqBanks,
+  seedV2MultiPartTasks,
+} from './v2Catalog.js';
 
 function hashMemoryPassword(password) {
   const salt = randomBytes(16).toString('hex');
@@ -441,16 +448,27 @@ function seedOpportunities() {
 
 export const DEMO_ADMIN_EMAIL = 'admin@jisr.app';
 
-export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSWORD } = {}) {
+export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSWORD, seedDemos = true } = {}) {
   const users = new Map();
   const sessions = new Map();
   const specializations = new Map(seedSpecializations().map((s) => [s.id, s]));
+  const tracks = new Map(seedTracks().map((t) => [t.id, t]));
+  const techStacks = new Map(seedTechStacks().map((s) => [s.id, s]));
   const fallbackTasks = seedFallbackTasks();
+  const v2MultiPartTasks = seedV2MultiPartTasks();
+  const v2McqBanks = seedV2McqBanks();
   const opportunities = new Map(seedOpportunities().map((o) => [o.id, o]));
   const attempts = new Map();
   const bookmarks = new Map(); // userId -> Set<opportunityId>
   const applications = new Map(); // id -> application
   const shortlists = new Set(); // `${companyId}::${graduateId}::${specializationId}`
+
+  // Pre-seed demo company & qualified graduates across the 4 core Tech Stacks
+  if (seedDemos) {
+    const demo = seedV2DemoAccounts();
+    for (const u of demo.users) users.set(u.id, u);
+    for (const a of demo.attempts) attempts.set(a.id, a);
+  }
 
   // Seed verified admin@jisr.app account when ADMIN_DEMO_PASSWORD is configured in env
   const configuredAdminPassword = typeof adminPassword === 'string' ? adminPassword.trim() : '';
@@ -469,6 +487,8 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
         city: 'الرياض',
         bio: 'حساب مشرف معتمد لاختبار التوجيه الديناميكي للتخصصات.',
         specializations: [],
+        selected_track_id: null,
+        selected_stack_ids: [],
         visible: false,
         company: '',
       },
@@ -523,6 +543,8 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
           city: data.p_city || '',
           bio: '',
           specializations: Array.isArray(data.p_specializations) ? data.p_specializations : [],
+          selected_track_id: data.p_selected_track_id || null,
+          selected_stack_ids: Array.isArray(data.p_selected_stack_ids) ? data.p_selected_stack_ids : [],
           visible: false,
           company: data.p_company || '',
         },
@@ -540,10 +562,125 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
         city: data.p_city || '',
         bio: data.p_bio || '',
         specializations: Array.isArray(data.p_specializations) ? data.p_specializations : [],
+        selected_track_id:
+          data.p_selected_track_id !== undefined
+            ? data.p_selected_track_id
+            : user.profile?.selected_track_id || null,
+        selected_stack_ids: Array.isArray(data.p_selected_stack_ids)
+          ? data.p_selected_stack_ids
+          : user.profile?.selected_stack_ids || [],
         visible: Boolean(data.p_visible),
         company: data.p_company || '',
       };
       return user;
+    },
+    async hasAdminUser() {
+      return [...users.values()].some((u) => u.role === 'admin');
+    },
+    async updateUserRole(userId, newRole) {
+      const user = users.get(userId);
+      if (!user) return null;
+      user.role = newRole;
+      return user;
+    },
+    async listUsersForAdmin({ role = 'all', q = '' } = {}) {
+      const allUsers = [...users.values()];
+      const allAttempts = [...attempts.values()];
+      const allApps = [...applications.values()];
+      const allTracks = [...tracks.values()];
+      const allStacks = [...techStacks.values()];
+
+      const attemptsByUser = new Map();
+      for (const a of allAttempts) {
+        if (!attemptsByUser.has(a.user_id)) attemptsByUser.set(a.user_id, []);
+        attemptsByUser.get(a.user_id).push(a);
+      }
+
+      const appsCountByUser = new Map();
+      for (const ap of allApps) {
+        appsCountByUser.set(ap.user_id, (appsCountByUser.get(ap.user_id) || 0) + 1);
+      }
+
+      const needle = String(q || '').trim().toLowerCase();
+      const mapped = allUsers
+        .map((u) => {
+          const userAttempts = (attemptsByUser.get(u.id) || [])
+            .slice()
+            .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+          const passed = userAttempts.filter((a) => a.status === 'passed');
+          const failed = userAttempts.filter((a) => a.status === 'failed');
+          const inProgress = userAttempts.filter((a) =>
+            ['mcq_in_progress', 'in_progress', 'awaiting_defense'].includes(a.status)
+          );
+          const scored = userAttempts
+            .map((a) => a.skill_score)
+            .filter((s) => typeof s === 'number');
+          const bestScore = scored.length ? Math.max(...scored) : null;
+          const latest = userAttempts[0] || null;
+
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            created_at: u.created_at,
+            major: u.profile?.major || '',
+            city: u.profile?.city || '',
+            company: u.profile?.company || '',
+            bio: u.profile?.bio || '',
+            specializations: Array.isArray(u.profile?.specializations) ? u.profile.specializations : [],
+            selected_track_id: u.profile?.selected_track_id || null,
+            selected_stack_ids: Array.isArray(u.profile?.selected_stack_ids) ? u.profile.selected_stack_ids : [],
+            visible: Boolean(u.profile?.visible),
+            stats: {
+              attempts_count: userAttempts.length,
+              passed_count: passed.length,
+              failed_count: failed.length,
+              in_progress_count: inProgress.length,
+              best_score: bestScore,
+              latest_attempt_at: latest?.created_at || null,
+              latest_status: latest?.status || null,
+              applications_count: appsCountByUser.get(u.id) || 0,
+            },
+            recent_attempts: userAttempts.slice(0, 6).map((a) => ({
+              id: a.id,
+              stack_id: a.stack_id || null,
+              track_id: a.track_id || null,
+              specialization_id: a.specialization_id || null,
+              skill_score: a.skill_score ?? null,
+              status: a.status,
+              created_at: a.created_at,
+            })),
+          };
+        })
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      const filtered = mapped.filter((u) => {
+        if (role && role !== 'all' && u.role !== role) return false;
+        if (!needle) return true;
+        const hay = [u.name, u.email, u.company, u.major, u.city, u.selected_track_id || '']
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(needle);
+      });
+
+      const finished = allAttempts.filter((a) => a.status === 'passed' || a.status === 'failed');
+      const passedTotal = finished.filter((a) => a.status === 'passed').length;
+
+      return {
+        users: filtered,
+        summary: {
+          total_users: allUsers.length,
+          graduates_count: allUsers.filter((u) => u.role === 'graduate').length,
+          companies_count: allUsers.filter((u) => u.role === 'company').length,
+          admins_count: allUsers.filter((u) => u.role === 'admin').length,
+          total_attempts: allAttempts.length,
+          passed_attempts: passedTotal,
+          pass_rate: finished.length ? Math.round((passedTotal / finished.length) * 100) : 0,
+          active_tracks: allTracks.filter((t) => t.is_active).length,
+          active_stacks: allStacks.filter((s) => s.is_active).length,
+        },
+      };
     },
 
     // --- Specializations & Tasks Bank ---
@@ -582,6 +719,80 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
     },
     async getFallbackTasks(specializationId) {
       return fallbackTasks.filter((t) => t.specialization_id === specializationId && t.is_fallback !== false);
+    },
+
+    // --- v2.0 Hierarchical Tracks & Tech Stacks ---
+    async listTracks({ activeOnly = false } = {}) {
+      const list = [...tracks.values()].sort((a, b) => (a.sort_order ?? 100) - (b.sort_order ?? 100));
+      return activeOnly ? list.filter((t) => t.is_active) : list;
+    },
+    async getTrackById(id) {
+      return tracks.get(id) || null;
+    },
+    async createTrack(track) {
+      if (tracks.has(track.id)) {
+        throw createDbError('duplicate track', '23505', 409);
+      }
+      const now = new Date().toISOString();
+      const created = {
+        ...track,
+        created_at: now,
+        updated_at: now,
+      };
+      tracks.set(created.id, created);
+      return created;
+    },
+    async updateTrack(id, patch) {
+      const existing = tracks.get(id);
+      if (!existing) return null;
+      const updated = {
+        ...existing,
+        ...patch,
+        updated_at: new Date().toISOString(),
+      };
+      tracks.set(id, updated);
+      return updated;
+    },
+    async listStacks({ activeOnly = false, trackId = '' } = {}) {
+      let list = [...techStacks.values()].sort((a, b) => (a.sort_order ?? 100) - (b.sort_order ?? 100));
+      if (activeOnly) list = list.filter((s) => s.is_active);
+      if (trackId) list = list.filter((s) => s.track_id === trackId);
+      return list;
+    },
+    async getStackById(id) {
+      return techStacks.get(id) || null;
+    },
+    async createStack(stack) {
+      if (techStacks.has(stack.id)) {
+        throw createDbError('duplicate stack', '23505', 409);
+      }
+      const now = new Date().toISOString();
+      const created = {
+        ...stack,
+        rubric_weights: stack.rubric_weights || { mcq: 20, debugging: 25, implementation: 40, defense: 15 },
+        competency_pool: Array.isArray(stack.competency_pool) ? stack.competency_pool : [],
+        created_at: now,
+        updated_at: now,
+      };
+      techStacks.set(created.id, created);
+      return created;
+    },
+    async updateStack(id, patch) {
+      const existing = techStacks.get(id);
+      if (!existing) return null;
+      const updated = {
+        ...existing,
+        ...patch,
+        updated_at: new Date().toISOString(),
+      };
+      techStacks.set(id, updated);
+      return updated;
+    },
+    async getMultiPartFallbackTasks(stackId) {
+      return v2MultiPartTasks[stackId] || [];
+    },
+    async getFallbackMcqBank(stackId) {
+      return v2McqBanks[stackId] || [];
     },
 
     // --- Opportunities & Graduate Workspace ---
@@ -737,6 +948,245 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
       return a;
     },
 
+    // --- v2.0 Multi-Part + MCQ Assessment Lifecycle ---
+    async activeStackAttempt(userId, stackId) {
+      return (
+        [...attempts.values()].find(
+          (a) =>
+            a.user_id === userId &&
+            a.stack_id === stackId &&
+            ['mcq_in_progress', 'in_progress', 'awaiting_defense'].includes(a.status)
+        ) || null
+      );
+    },
+    async listUserAttemptsForStack(userId, stackId) {
+      return [...attempts.values()]
+        .filter((a) => a.user_id === userId && a.stack_id === stackId)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    },
+    async openMultiPartAttempt({
+      userId,
+      trackId,
+      stackId,
+      specializationId,
+      competencyTags = [],
+      mcqQuestions = [],
+      mcqSource = 'ai',
+    }) {
+      const existing = await this.activeStackAttempt(userId, stackId);
+      if (existing) {
+        return { attempt: existing, resumed: true };
+      }
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      const attempt = {
+        id,
+        user_id: userId,
+        specialization_id: specializationId || 'web',
+        track_id: trackId,
+        stack_id: stackId,
+        competency_tags: competencyTags,
+        task_payload: {
+          stack_id: stackId,
+          title: 'جارٍ تجهيز الأجزاء العملية...',
+          part1_debugging: null,
+          part2_implementation: null,
+        },
+        topic_tag: competencyTags.join('_') || `${stackId}_v2`,
+        source: mcqSource,
+        status: 'mcq_in_progress',
+        started_at: now,
+        submitted_at: null,
+        defense_started_at: null,
+        defense_submitted_at: null,
+        created_at: now,
+        mcq_questions_json: mcqQuestions,
+        mcq_answers_json: [],
+        mcq_correct_count: null,
+        mcq_score: null,
+        part1_submitted_code: '',
+        part1_explanation: '',
+        part2_submitted_code: '',
+        submitted_solution: '',
+        paste_attempts_blocked: 0,
+        tab_switches_count: 0,
+        integrity_level: 'عالية',
+        targeted_part_for_defense: null,
+        defense_question: null,
+        targeted_logic_hint: null,
+        defense_answer: null,
+        defense_time_used_sec: null,
+        skill_score: null,
+        scores_breakdown: null,
+        strengths: [],
+        gaps: [],
+        code_review_notes: null,
+        defense_assessment: null,
+        remedial_plan: null,
+        remedial_days: 0,
+        locked_until: null,
+        evaluation_duration_sec: null,
+        ai_fit_summary: null,
+        recommended_interview_focus: null,
+      };
+      attempts.set(id, attempt);
+      return { attempt, resumed: false };
+    },
+    async attachPracticalTasks(attemptId, { taskPayload, topicTag, source, competencyTags }) {
+      const a = attempts.get(attemptId);
+      if (!a) return null;
+      a.task_payload = taskPayload;
+      if (topicTag) a.topic_tag = topicTag;
+      if (source) a.source = source;
+      if (Array.isArray(competencyTags) && competencyTags.length > 0) {
+        a.competency_tags = competencyTags;
+      }
+      if (!a.part1_submitted_code && taskPayload?.part1_debugging?.buggy_code) {
+        a.part1_submitted_code = taskPayload.part1_debugging.buggy_code;
+      }
+      if (!a.part2_submitted_code && taskPayload?.part2_implementation?.starter_code) {
+        a.part2_submitted_code = taskPayload.part2_implementation.starter_code;
+      }
+      return a;
+    },
+    async submitMcqStage(
+      userId,
+      attemptId,
+      { mcqAnswers, mcqCorrectCount, mcqScore, pasteAttemptsBlocked, tabSwitchesCount, integrityLevel }
+    ) {
+      const a = attempts.get(attemptId);
+      if (!a || a.user_id !== userId) {
+        throw createDbError('التقييم غير موجود.', 'PT404', 404);
+      }
+      if (a.status !== 'mcq_in_progress') {
+        return a;
+      }
+      const now = new Date().toISOString();
+      a.mcq_answers_json = mcqAnswers;
+      a.mcq_correct_count = mcqCorrectCount;
+      a.mcq_score = mcqScore;
+      a.paste_attempts_blocked = Math.max(a.paste_attempts_blocked || 0, pasteAttemptsBlocked || 0);
+      a.tab_switches_count = Math.max(a.tab_switches_count || 0, tabSwitchesCount || 0);
+      a.integrity_level = integrityLevel || a.integrity_level;
+      // Reset practical 30-min clock when entering Stage 2 & 3 workspace
+      a.started_at = now;
+      a.status = 'in_progress';
+      if (!a.part1_submitted_code && a.task_payload?.part1_debugging?.buggy_code) {
+        a.part1_submitted_code = a.task_payload.part1_debugging.buggy_code;
+      }
+      if (!a.part2_submitted_code && a.task_payload?.part2_implementation?.starter_code) {
+        a.part2_submitted_code = a.task_payload.part2_implementation.starter_code;
+      }
+      return a;
+    },
+    async saveMultiPartDraft(
+      userId,
+      attemptId,
+      {
+        part1SubmittedCode,
+        part1Explanation,
+        part2SubmittedCode,
+        pasteAttemptsBlocked,
+        tabSwitchesCount,
+        integrityLevel,
+      }
+    ) {
+      const a = attempts.get(attemptId);
+      if (!a || a.user_id !== userId || !['mcq_in_progress', 'in_progress'].includes(a.status)) {
+        return false;
+      }
+      if (typeof part1SubmittedCode === 'string') a.part1_submitted_code = part1SubmittedCode;
+      if (typeof part1Explanation === 'string') a.part1_explanation = part1Explanation;
+      if (typeof part2SubmittedCode === 'string') a.part2_submitted_code = part2SubmittedCode;
+      a.submitted_solution = `${a.part1_submitted_code || ''}\n\n${a.part2_submitted_code || ''}`.trim();
+      a.paste_attempts_blocked = pasteAttemptsBlocked;
+      a.tab_switches_count = tabSwitchesCount;
+      a.integrity_level = integrityLevel;
+      return true;
+    },
+    async startMultiPartDefense({
+      userId,
+      attemptId,
+      part1Code,
+      part1Explanation,
+      part2Code,
+      pasteAttemptsBlocked,
+      tabSwitchesCount,
+      integrityLevel,
+      targetedPart,
+      defenseQuestion,
+      targetedHint,
+    }) {
+      const a = attempts.get(attemptId);
+      if (!a || a.user_id !== userId) {
+        throw createDbError('التقييم غير موجود.', 'PT404', 404);
+      }
+      if (a.status === 'awaiting_defense') return a;
+      if (a.status !== 'in_progress') {
+        throw createDbError('تم تسليم هذا التقييم مسبقاً أو لم تنتهِ مرحلة الأسئلة التطبيقية.', 'PT409', 409);
+      }
+      const now = new Date().toISOString();
+      Object.assign(a, {
+        part1_submitted_code: part1Code,
+        part1_explanation: part1Explanation || '',
+        part2_submitted_code: part2Code,
+        submitted_solution: `// === الجزء الأول: التشخيص والإصلاح ===\n${part1Code}\n\n// === الجزء الثاني: البناء العملي ===\n${part2Code}`,
+        paste_attempts_blocked: pasteAttemptsBlocked,
+        tab_switches_count: tabSwitchesCount,
+        integrity_level: integrityLevel,
+        targeted_part_for_defense: targetedPart || 'part2',
+        defense_question: defenseQuestion,
+        targeted_logic_hint: targetedHint || '',
+        submitted_at: now,
+        defense_started_at: now,
+        status: 'awaiting_defense',
+      });
+      return a;
+    },
+    async completeMultiPartAttempt({
+      userId,
+      attemptId,
+      defenseAnswer,
+      defenseTimeUsedSec,
+      skillScore,
+      scoresBreakdown,
+      status,
+      strengths,
+      gaps,
+      codeReviewNotes,
+      defenseAssessment,
+      remedialPlan,
+      remedialDays,
+      lockedUntil,
+      evaluationDurationSec,
+    }) {
+      const a = attempts.get(attemptId);
+      if (!a || a.user_id !== userId) {
+        throw createDbError('التقييم غير موجود.', 'PT404', 404);
+      }
+      if (a.status === 'passed' || a.status === 'failed') return a;
+      if (a.status !== 'awaiting_defense') {
+        throw createDbError('يجب تسليم الحل العملي وتوليد سؤال الدفاع أولاً.', 'PT409', 409);
+      }
+      Object.assign(a, {
+        defense_answer: defenseAnswer,
+        defense_time_used_sec: Math.max(0, defenseTimeUsedSec),
+        defense_submitted_at: new Date().toISOString(),
+        skill_score: skillScore,
+        scores_breakdown: scoresBreakdown,
+        status,
+        strengths,
+        gaps,
+        code_review_notes: codeReviewNotes,
+        defense_assessment: defenseAssessment,
+        remedial_plan: status === 'passed' ? null : remedialPlan,
+        remedial_days: status === 'passed' ? 0 : remedialDays,
+        locked_until: status === 'passed' ? null : lockedUntil,
+        evaluation_duration_sec: Math.max(1, evaluationDurationSec || 1),
+      });
+      return a;
+    },
+
     // --- Marketplace & Applications ---
     async toggleBookmark(userId, opportunityId) {
       if (!opportunities.has(opportunityId)) {
@@ -788,12 +1238,21 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
     },
 
     // --- Company Portal ---
-    async candidates({ p_company_id, p_specialization_id = '', p_q = '', p_min = 70 }) {
+    async candidates({
+      p_company_id,
+      p_specialization_id = '',
+      p_track_id = '',
+      p_stack_id = '',
+      p_q = '',
+      p_min = 70,
+    }) {
       const minScore = Math.max(70, Math.min(100, Number(p_min) || 70));
       const bestByPair = new Map();
       for (const a of attempts.values()) {
-        if (a.status !== 'passed' || a.skill_score < minScore || !a.specialization_id) continue;
-        const key = `${a.user_id}::${a.specialization_id}`;
+        if (a.status !== 'passed' || a.skill_score < minScore) continue;
+        const domainKey = a.stack_id || a.specialization_id;
+        if (!domainKey) continue;
+        const key = `${a.user_id}::${domainKey}`;
         const prev = bestByPair.get(key);
         if (
           !prev ||
@@ -811,9 +1270,13 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
         const u = users.get(a.user_id);
         if (!u || u.role !== 'graduate' || !u.profile?.visible) continue;
         if (p_specialization_id && a.specialization_id !== p_specialization_id) continue;
+        if (p_track_id && a.track_id !== p_track_id) continue;
+        if (p_stack_id && a.stack_id !== p_stack_id) continue;
+        const stackObj = a.stack_id ? techStacks.get(a.stack_id) : null;
+        const trackObj = a.track_id ? tracks.get(a.track_id) : null;
         const taskTitle = a.task_payload?.title || '';
         if (query) {
-          const hay = `${u.name} ${u.profile.major} ${u.profile.city} ${taskTitle}`.toLowerCase();
+          const hay = `${u.name} ${u.profile.major} ${u.profile.city} ${taskTitle} ${stackObj?.name_ar || ''} ${stackObj?.name_en || ''}`.toLowerCase();
           if (!hay.includes(query)) continue;
         }
         rows.push({
@@ -823,8 +1286,15 @@ export function createMemoryStore({ adminPassword = process.env.ADMIN_DEMO_PASSW
           city: u.profile.city || '',
           bio: u.profile.bio || '',
           specialization_id: a.specialization_id,
+          track_id: a.track_id || null,
+          track_name_ar: trackObj?.name_ar || null,
+          stack_id: a.stack_id || null,
+          stack_name_ar: stackObj?.name_ar || null,
           attempt_id: a.id,
           skill_score: a.skill_score,
+          mcq_correct_count: a.mcq_correct_count ?? null,
+          mcq_score: a.mcq_score ?? null,
+          scores_breakdown: a.scores_breakdown ?? null,
           integrity_level: a.integrity_level,
           paste_attempts_blocked: a.paste_attempts_blocked,
           tab_switches_count: a.tab_switches_count,

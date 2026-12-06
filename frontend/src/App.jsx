@@ -19,7 +19,7 @@ import { AdminSpecializations } from './pages/AdminSpecializations.jsx';
 import { HelpPage } from './pages/HelpPage.jsx';
 
 function Shell() {
-  const { bootstrap, bootError, loadInitial, view } = useApp();
+  const { bootstrap, bootError, loadInitial, view, go } = useApp();
 
   if (!bootstrap) {
     return (
@@ -98,6 +98,10 @@ function Shell() {
               جِسر <span>—</span> من طموحك إلى كفاءتك الموثّقة.
             </span>
             <span>
+              <button type="button" className="text-link" onClick={() => go('admin')}>
+                بوابة الإدارة
+              </button>
+              {' · '}
               صُنع لطموح الجيل القادم · فريق AMMA <span className="footer-spark">✳</span>
               <span className="footer-year">2026</span>
             </span>

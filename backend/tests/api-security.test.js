@@ -562,28 +562,15 @@ test('ISS-02, ISS-03, ISS-04, ISS-05: specialization requirement, starter_code g
   const grad = makeClient(baseUrl);
   const judge = makeClient(baseUrl);
 
-  // ISS-04: Graduate registration without specialization must fail with Arabic message
-  const noSpecReg = await grad('/api/auth/register', 'POST', {
-    name: 'خالد المطور',
-    email: 'khaled@test.example',
-    password: 'Password_1234!',
-    role: 'graduate',
-    major: 'علوم حاسب',
-    specializations: [],
-  });
-  assert.equal(noSpecReg.status, 400);
-  assert.ok(noSpecReg.data.error.includes('تخصص'));
-
-  // Register graduate properly
+  // Graduate registration succeeds directly without forcing upfront specialization or major selection
   const okReg = await grad('/api/auth/register', 'POST', {
     name: 'خالد المطور',
     email: 'khaled@test.example',
     password: 'Password_1234!',
     role: 'graduate',
-    major: 'علوم حاسب',
-    specializations: ['frontend'],
   });
   assert.equal(okReg.status, 201);
+  assert.equal(okReg.data.user.role, 'graduate');
 
   // ISS-03: Submitting starter_code unchanged is rejected with exact Arabic error
   const opened = await grad('/api/attempts', 'POST', { specializationId: 'frontend' });
@@ -639,4 +626,379 @@ test('ISS-02, ISS-03, ISS-04, ISS-05: specialization requirement, starter_code g
   });
   assert.equal(secondClaim.status, 409);
 });
+
+test('v2.0 full 4-stage flow: catalog, 10-MCQ gateway, multi-part guards, deterministic 20/25/40/15 score, company filter, and dynamic admin stack', async (t) => {
+  const { createMemoryStore: createRealMemoryStore } = await import('../src/memoryStore.js');
+  const store = createRealMemoryStore({ adminPassword: 'AdminV2_Password!', seedDemos: true });
+
+  const mockV2Ai = {
+    ...aiModule,
+    isGeminiConfigured: () => true,
+    getGeminiModel: () => 'gemini-4-hydrogen',
+    async generateMcqQuestions(stack, comps, fallbackBank, opts) {
+      return aiModule.generateMcqQuestions(stack, comps, fallbackBank, { ...opts, disableAI: true, silent: true });
+    },
+    async generateMultiPartAssessment(stack, comps, prevTags, fallbackTasks, opts) {
+      return aiModule.generateMultiPartAssessment(stack, comps, prevTags, fallbackTasks, {
+        ...opts,
+        disableAI: true,
+        silent: true,
+      });
+    },
+    async generateMultiPartDefenseQuestion(stack, taskPayload, codes, opts) {
+      return aiModule.generateMultiPartDefenseQuestion(stack, taskPayload, codes, {
+        ...opts,
+        disableAI: true,
+        silent: true,
+      });
+    },
+    async evaluateMultiPartAttempt() {
+      return {
+        usedFallback: false,
+        durationSec: 1,
+        data: {
+          debugging_raw: 80,
+          implementation_raw: 90,
+          defense_raw: 80,
+          strengths: ['إصلاح الخلل الجذري في Laravel بنظافة', 'بناء الميزة مع تحقق صارم'],
+          gaps: ['إضافة اختبار وحدة إضافي'],
+          code_review_notes: 'حل متماسك ومنظم.',
+          defense_assessment: 'إجابة دقيقة وواضحة.',
+          remedial_plan: [],
+          remedial_days: 0,
+        },
+      };
+    },
+  };
+
+  const server = createApp({ store, ai: mockV2Ai, env: { DISABLE_AI: '1' } }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const anon = makeClient(baseUrl);
+  const grad = makeClient(baseUrl);
+  const company = makeClient(baseUrl);
+  const admin = makeClient(baseUrl);
+
+  // 1. Public catalog exposes tracks & stacks while stripping system_prompt and rubric_criteria
+  const catalog = await anon('/api/catalog');
+  assert.equal(catalog.status, 200);
+  assert.ok(catalog.data.tracks.length >= 4);
+  assert.ok(catalog.data.stacks.some((s) => s.id === 'stack_laravel'));
+  assert.equal('system_prompt' in catalog.data.stacks[0], false);
+  assert.equal('rubric_criteria' in catalog.data.stacks[0], false);
+
+  // 2. Register graduate with cascaded selected_track_id + selected_stack_ids
+  const reg = await grad('/api/auth/register', 'POST', {
+    name: 'فيصل العتيبي',
+    email: 'faisal.v2@test.example',
+    password: 'Password_1234!',
+    role: 'graduate',
+    major: 'هندسة برمجيات',
+    city: 'الرياض',
+    selected_track_id: 'track_backend',
+    selected_stack_ids: ['stack_laravel'],
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.user.selected_track_id, 'track_backend');
+  assert.deepEqual(reg.data.user.selected_stack_ids, ['stack_laravel']);
+
+  // 3. Start assessment -> Stage 1 (mcq_in_progress), 10 MCQs returned WITHOUT correct_index
+  const started = await grad('/api/assessment/start', 'POST', { stack_id: 'stack_laravel' });
+  assert.equal(started.status, 201);
+  const attempt = started.data.attempt;
+  assert.equal(attempt.status, 'mcq_in_progress');
+  assert.equal(attempt.stack_id, 'stack_laravel');
+  assert.equal(attempt.mcq_questions.length, 10);
+  assert.equal('correct_index' in attempt.mcq_questions[0], false);
+
+  // 4. Submit MCQ answers using authoritative server bank correct indices (8 correct, 2 wrong -> mcq_score = 80)
+  const storedRawAttempt = await store.ownAttempt(reg.data.user.id, attempt.id);
+  const mcqAnswers = storedRawAttempt.mcq_questions_json.map((q, idx) => ({
+    question_id: q.id,
+    selected_index: idx < 8 ? q.correct_index : (q.correct_index + 1) % 4,
+    time_spent_sec: 12,
+  }));
+  const mcqRes = await grad(`/api/assessment/${attempt.id}/mcq-submit`, 'POST', {
+    answers: mcqAnswers,
+    tabSwitchesCount: 0,
+    pasteAttemptsBlocked: 0,
+  });
+  assert.equal(mcqRes.status, 200);
+  assert.equal(mcqRes.data.mcq_correct_count, 8);
+  assert.equal(mcqRes.data.mcq_score, 80);
+  assert.equal(mcqRes.data.attempt.status, 'in_progress');
+  assert.ok(mcqRes.data.attempt.part1_task_payload?.buggy_code);
+  assert.ok(mcqRes.data.attempt.part2_task_payload?.starter_code);
+
+  // 5. Diff guard rejects unmodified Part 1 and unmodified Part 2
+  const buggyCode = mcqRes.data.attempt.part1_task_payload.buggy_code;
+  const starterCode = mcqRes.data.attempt.part2_task_payload.starter_code;
+
+  const badPart1 = await grad('/api/assessment/defense', 'POST', {
+    attempt_id: attempt.id,
+    part1_submitted_code: buggyCode,
+    part1_explanation: 'لا تعديل',
+    part2_submitted_code: `${starterCode}\npublic function verifyWebhook(Request $req): bool { return hash_equals($expected, $sig); }`,
+  });
+  assert.equal(badPart1.status, 400);
+
+  const goodPart1 = `${buggyCode}\n// Fixed N+1 query with eager loading: Order::with('customer:id,name')->where('tenant_id', $tenantId)->get();`;
+  const badPart2 = await grad('/api/assessment/defense', 'POST', {
+    attempt_id: attempt.id,
+    part1_submitted_code: goodPart1,
+    part1_explanation: 'أضفت eager loading لحل مشكلة N+1 وتصفية tenant_id.',
+    part2_submitted_code: starterCode,
+  });
+  assert.equal(badPart2.status, 400);
+
+  // 6. Valid Part 1 + Part 2 transitions to awaiting_defense with targeted_part_for_defense
+  const goodPart2 = `${starterCode}\npublic function handle(Request $request, Closure $next) {\n  $token = $request->header('Idempotency-Key');\n  if (!$token) return response()->json(['error' => 'missing_key'], 422);\n  return Cache::lock("idem:$token", 10)->block(3, fn () => $next($request));\n}`;
+  const defRes = await grad('/api/assessment/defense', 'POST', {
+    attempt_id: attempt.id,
+    part1_submitted_code: goodPart1,
+    part1_explanation: 'أضفت eager loading لحل مشكلة N+1 وتصفية tenant_id.',
+    part2_submitted_code: goodPart2,
+  });
+  assert.equal(defRes.status, 200);
+  assert.equal(defRes.data.attempt.status, 'awaiting_defense');
+  assert.ok(['part1', 'part2'].includes(defRes.data.attempt.targeted_part_for_defense));
+
+  // 7. Evaluate -> Deterministic weighted score: 80*0.20 + 80*0.25 + 90*0.40 + 80*0.15 = 16 + 20 + 36 + 12 = 84
+  const evalRes = await grad('/api/assessment/evaluate', 'POST', {
+    attempt_id: attempt.id,
+    defenseAnswer: 'استخدمت eager loading عبر with لتقليل الاستعلامات وقفل Cache لمنع التنفيذ المكرر.',
+    wasAutoSubmitted: false,
+  });
+  assert.equal(evalRes.status, 200);
+  assert.equal(evalRes.data.result.skill_score, 84);
+  assert.equal(evalRes.data.result.status, 'passed');
+  assert.equal(evalRes.data.result.scores_breakdown.mcq.raw, 80);
+  assert.equal(evalRes.data.result.scores_breakdown.debugging.raw, 80);
+  assert.equal(evalRes.data.result.scores_breakdown.implementation.raw, 90);
+  assert.equal(evalRes.data.result.scores_breakdown.defense.raw, 80);
+
+  // 8. Company cascaded filter by track_id + stack_id returns Laravel candidates cleanly
+  const compLogin = await company('/api/auth/login', 'POST', {
+    email: 'hr@madar.sa',
+    password: 'CompanyDemo123!',
+  });
+  assert.equal(compLogin.status, 200);
+
+  const laravelCandidates = await company('/api/company/candidates?track_id=track_backend&stack_id=stack_laravel');
+  assert.equal(laravelCandidates.status, 200);
+  assert.ok(laravelCandidates.data.candidates.length >= 1);
+  assert.ok(laravelCandidates.data.candidates.every((c) => c.stack_id === 'stack_laravel'));
+
+  // 9. Admin adds brand-new Tech Stack (Flutter) dynamically -> graduate starts assessment on it immediately
+  const adminLogin = await admin('/api/auth/login', 'POST', {
+    email: 'admin@jisr.app',
+    password: 'AdminV2_Password!',
+  });
+  assert.equal(adminLogin.status, 200);
+
+  const createFlutter = await admin('/api/admin/stacks', 'POST', {
+    id: 'stack_flutter',
+    track_id: 'track_frontend',
+    legacy_specialization_id: 'web',
+    name_ar: 'تطوير تطبيقات Flutter',
+    name_en: 'Flutter Mobile Development',
+    description: 'تقييم عملي لبناء واجهات Flutter وإدارة الحالة والأداء.',
+    language_mode: 'javascript',
+    system_prompt: 'أنت مقيّم تقني أول لتطبيقات Flutter وإدارة الحالة والأداء في منصة جسر.',
+    rubric_criteria: 'الأسئلة 20%، التشخيص 25%، البناء 40%، الدفاع 15%.',
+    competency_pool: [
+      { title_ar: 'إدارة الحالة BLoC', tag: 'flutter_bloc_state' },
+      { title_ar: 'أداء القوائم والتمرير', tag: 'flutter_list_perf' },
+    ],
+    is_active: true,
+  });
+  assert.equal(createFlutter.status, 201);
+
+  const flutterStart = await grad('/api/assessment/start', 'POST', { stack_id: 'stack_flutter' });
+  assert.equal(flutterStart.status, 201);
+  assert.equal(flutterStart.data.attempt.stack_id, 'stack_flutter');
+  assert.equal(flutterStart.data.attempt.mcq_questions.length, 10);
+});
+
+test('Admin Console RBAC, ADMIN_ACCESS_KEY + ADMIN_EMAILS authorization gate, users management, and tracks CRUD', async (t) => {
+  const { createMemoryStore: createRealMemoryStore } = await import('../src/memoryStore.js');
+  const store = createRealMemoryStore({ adminPassword: 'AdminConsole_2026!', seedDemos: true });
+
+  const server = createApp({
+    store,
+    ai: { ...aiModule, isGeminiConfigured: () => false },
+    env: {
+      DISABLE_AI: '1',
+      ADMIN_ACCESS_KEY: 'SuperSecretGateKey_2026!',
+      ADMIN_EMAILS: 'lead.admin@test.example',
+    },
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const anon = makeClient(baseUrl);
+  const grad = makeClient(baseUrl);
+  const candidate = makeClient(baseUrl);
+  const lead = makeClient(baseUrl);
+
+  // 1. Bootstrap advertises adminPortal metadata without exposing secrets
+  const boot = await anon('/api/bootstrap');
+  assert.equal(boot.status, 200);
+  assert.equal(boot.data.adminPortal.adminExists, true);
+  assert.equal(boot.data.adminPortal.claimRequired, false);
+  assert.equal(boot.data.adminPortal.accessKeyConfigured, true);
+  assert.equal('ADMIN_ACCESS_KEY' in boot.data.adminPortal, false);
+
+  // 2. Unauthenticated & non-admin graduate cannot access /api/admin/users or /api/admin/tracks
+  const anonUsers = await anon('/api/admin/users');
+  assert.equal(anonUsers.status, 401);
+
+  await grad('/api/auth/register', 'POST', {
+    name: 'سارة السبيعي',
+    email: 'sara.grad@test.example',
+    password: 'Password_1234!',
+    role: 'graduate',
+    major: 'نظم معلومات',
+    selected_track_id: 'track_frontend',
+    selected_stack_ids: ['stack_react'],
+  });
+
+  const gradUsers = await grad('/api/admin/users');
+  assert.equal(gradUsers.status, 403);
+
+  const gradTrackCreate = await grad('/api/admin/tracks', 'POST', {
+    name_ar: 'مسار غير مصرح',
+    name_en: 'Unauthorized Track',
+    description: 'محاولة إنشاء مسار بدون صلاحية مشرف.',
+  });
+  assert.equal(gradTrackCreate.status, 403);
+
+  // 3. Graduate not on ADMIN_EMAILS cannot authorize even with the right key
+  const unauthorizedKeyTry = await grad('/api/admin/authorize', 'POST', {
+    accessKey: 'SuperSecretGateKey_2026!',
+  });
+  assert.equal(unauthorizedKeyTry.status, 403);
+
+  // 4. User on ADMIN_EMAILS gets rejected with wrong key, then promoted to admin with valid key
+  await lead('/api/auth/register', 'POST', {
+    name: 'مشرف النظام',
+    email: 'lead.admin@test.example',
+    password: 'Password_1234!',
+    role: 'graduate',
+    major: 'هندسة برمجيات',
+    selected_track_id: 'track_backend',
+    selected_stack_ids: ['stack_nodejs'],
+  });
+
+  const wrongKey = await lead('/api/admin/authorize', 'POST', {
+    accessKey: 'WrongAccessKey_999',
+  });
+  assert.equal(wrongKey.status, 403);
+
+  const rightKey = await lead('/api/admin/authorize', 'POST', {
+    accessKey: 'SuperSecretGateKey_2026!',
+  });
+  assert.equal(rightKey.status, 200);
+  assert.equal(rightKey.data.user.role, 'admin');
+
+  // 5. Authorized admin can list users without password hashes, filter by role, and update user roles
+  const usersRes = await lead('/api/admin/users');
+  assert.equal(usersRes.status, 200);
+  assert.ok(usersRes.data.users.length >= 3);
+  assert.ok(usersRes.data.summary.total_users >= 3);
+  assert.equal('password' in usersRes.data.users[0], false);
+  assert.equal('passwordHash' in usersRes.data.users[0], false);
+
+  const gradsOnly = await lead('/api/admin/users?role=graduate&q=sara.grad@test.example');
+  assert.equal(gradsOnly.status, 200);
+  assert.equal(gradsOnly.data.users.length, 1);
+  const saraId = gradsOnly.data.users[0].id;
+
+  // Self-demotion is blocked with 409
+  const selfDemote = await lead(`/api/admin/users/${rightKey.data.user.id}/role`, 'PATCH', {
+    role: 'graduate',
+  });
+  assert.equal(selfDemote.status, 409);
+
+  // Register another graduate and promote them via Admin Console
+  const candReg = await candidate('/api/auth/register', 'POST', {
+    name: 'تركي الغامدي',
+    email: 'turki@test.example',
+    password: 'Password_1234!',
+    role: 'graduate',
+    major: 'علوم حاسب',
+    selected_track_id: 'track_frontend',
+    selected_stack_ids: ['stack_react'],
+  });
+  assert.equal(candReg.status, 201);
+
+  const promoteRes = await lead(`/api/admin/users/${saraId}/role`, 'PATCH', {
+    role: 'company',
+  });
+  assert.equal(promoteRes.status, 200);
+  assert.equal(promoteRes.data.user.role, 'company');
+
+  // 6. Admin can create, update, and toggle Main Tracks, then link a new Stack to it
+  const newTrack = await lead('/api/admin/tracks', 'POST', {
+    id: 'track_mobile',
+    name_ar: 'تطوير تطبيقات الجوال',
+    name_en: 'Mobile App Development',
+    description: 'مسار متخصص في بناء تطبيقات الهواتف الذكية عبر الأنظمة الحديثة.',
+    is_active: true,
+    sort_order: 5,
+  });
+  assert.equal(newTrack.status, 201);
+  assert.equal(newTrack.data.track.id, 'track_mobile');
+
+  const updatedTrack = await lead('/api/admin/tracks/track_mobile', 'PUT', {
+    name_ar: 'تطوير الجوال والمنصات',
+    name_en: 'Mobile & Cross-Platform',
+    description: 'تطوير تطبيقات iOS و Android و Flutter باحترافية عالية.',
+    is_active: true,
+  });
+  assert.equal(updatedTrack.status, 200);
+  assert.equal(updatedTrack.data.track.name_ar, 'تطوير الجوال والمنصات');
+
+  const toggledOff = await lead('/api/admin/tracks/track_mobile/toggle', 'PATCH');
+  assert.equal(toggledOff.status, 200);
+  assert.equal(toggledOff.data.track.is_active, false);
+
+  const toggledOn = await lead('/api/admin/tracks/track_mobile/toggle', 'PATCH');
+  assert.equal(toggledOn.status, 200);
+  assert.equal(toggledOn.data.track.is_active, true);
+});
+
+test('Cloud Run unified server supports /healthz, internal probes, .run.app hosts without APP_URL, and invalid Supabase URL fallback', async (t) => {
+  const { createStore } = await import('../src/store.js');
+  const fallbackStore = createStore({ url: 'MY_SUPABASE_URL', key: 'placeholder' });
+  assert.equal(fallbackStore.mode, 'memory');
+
+  const server = createApp({
+    store: fallbackStore,
+    ai: { ...aiModule, isGeminiConfigured: () => false },
+    env: { K_SERVICE: 'jisrpaltform2', K_REVISION: 'jisrpaltform2-00001-jth' },
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const healthz = await fetch(`${baseUrl}/healthz`);
+  assert.equal(healthz.status, 200);
+
+  const internalProbe = await fetch(`${baseUrl}/api/health`, {
+    headers: { Host: '10.10.0.5:3000' },
+  });
+  assert.equal(internalProbe.status, 200);
+
+  const cloudRunHost = await fetch(`${baseUrl}/api/health`, {
+    headers: { Host: 'jisrpaltform2-00001-jth.europe-west2.run.app' },
+  });
+  assert.equal(cloudRunHost.status, 200);
+});
+
+
+
 

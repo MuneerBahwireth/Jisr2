@@ -21,12 +21,13 @@ import { Avatar, Button, Empty, Modal, PageHead, SectionHead } from '../componen
 import {
   STATUS_NAMES,
   getIntegrityBadgeClass,
-  specializationName,
+  stackName,
 } from '../utils/helpers.js';
 
 export function CandidatesPage() {
-  const { user, specializations, setAuthModal, go, notify } = useApp();
-  const [specId, setSpecId] = useState('');
+  const { user, tracks, stacks, specializations, setAuthModal, go, notify } = useApp();
+  const [trackId, setTrackId] = useState('');
+  const [stackId, setStackId] = useState('');
   const [q, setQ] = useState('');
   const [min, setMin] = useState('70');
   const [candidates, setCandidates] = useState([]);
@@ -35,20 +36,29 @@ export function CandidatesPage() {
   const [onlySaved, setOnlySaved] = useState(false);
   const [openedProof, setOpenedProof] = useState(null);
 
+  const filteredStacksForDropdown = trackId
+    ? stacks.filter((st) => st.track_id === trackId)
+    : stacks;
+
   const loadCandidates = useCallback(async () => {
     if (user?.role !== 'company') return;
     setLoading(true);
     setError('');
     try {
-      const params = new URLSearchParams({ specializationId: specId, q, min });
-      const res = await apiGet(`/candidates?${params.toString()}`);
+      const params = new URLSearchParams({
+        track_id: trackId,
+        stack_id: stackId,
+        search: q,
+        min_score: min,
+      });
+      const res = await apiGet(`/company/candidates?${params.toString()}`);
       setCandidates(res.candidates || []);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [user?.role, specId, q, min]);
+  }, [user?.role, trackId, stackId, q, min]);
 
   useEffect(() => {
     const timer = window.setTimeout(loadCandidates, 200);
@@ -75,7 +85,7 @@ export function CandidatesPage() {
       <PageHead
         eyebrow="أشخاص يصنعون فرقاً"
         title="الموهبة القادمة لفريقك، هنا"
-        description="مرشحون أثبتوا كفاءتهم بمهمة عملية ودفاع فوري (Skill Score ≥ 70) ووافقوا على الظهور للشركات."
+        description="مرشحون أثبتوا كفاءتهم باختبار عملي من 4 محاور (Skill Score ≥ 70) ومصفوفة كفاءات موثّقة بالتقنية الفعلية."
         action={
           user?.role === 'company' ? (
             <Button onClick={() => go('company')}>
@@ -95,7 +105,8 @@ export function CandidatesPage() {
             كفاءة عملية يمكنك فحصها.
           </h2>
           <p>
-            افحص الحل العملي وإجابة سؤال الدفاع ومؤشر الموثوقية، وولّد ملخص ملاءمة تنفيذي عبر Google Gemini.
+            صفّ المرشحين حسب المسار الهندسي ثم التقنية الفعلية (React، Laravel، Node.js، Python)، وافحص
+            تفصيل المحاور الأربعة وكود التشخيص والبناء وإجابة الدفاع الفوري.
           </p>
           {!user && (
             <Button onClick={() => setAuthModal({ mode: 'register', role: 'company' })}>
@@ -108,8 +119,8 @@ export function CandidatesPage() {
             <span className="talent-card-icon">
               <Users size={30} />
             </span>
-            <b>إثبات الكفاءة</b>
-            <span>مهمة عملية + دفاع 60 ثانية</span>
+            <b>إثبات الكفاءة v2.0</b>
+            <span>10 أسئلة + تشخيص + بناء + دفاع 60ث</span>
             <div className="talent-bars">
               <i />
               <i />
@@ -127,26 +138,42 @@ export function CandidatesPage() {
 
       {user?.role === 'company' ? (
         <>
-          <div className="filter-bar">
+          <div className="filter-bar filter-bar-v2">
             <label className="field-search">
               <Search size={17} />
               <input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 aria-label="البحث عن مرشح"
-                placeholder="الاسم، التخصص الجامعي، المدينة، أو المهمة..."
+                placeholder="الاسم، التقنية، التخصص الجامعي، أو المدينة..."
               />
             </label>
 
             <select
-              aria-label="تخصص المرشحين"
-              value={specId}
-              onChange={(e) => setSpecId(e.target.value)}
+              aria-label="المسار الرئيسي"
+              value={trackId}
+              onChange={(e) => {
+                setTrackId(e.target.value);
+                setStackId('');
+              }}
             >
-              <option value="">كل التخصصات</option>
-              {specializations.map((spec) => (
-                <option key={spec.id} value={spec.id}>
-                  {spec.name_ar}
+              <option value="">كل المسارات</option>
+              {tracks.map((tr) => (
+                <option key={tr.id} value={tr.id}>
+                  {tr.name_ar}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="التقنية الفرعية"
+              value={stackId}
+              onChange={(e) => setStackId(e.target.value)}
+            >
+              <option value="">كل التقنيات</option>
+              {filteredStacksForDropdown.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name_ar}
                 </option>
               ))}
             </select>
@@ -191,63 +218,80 @@ export function CandidatesPage() {
             />
           ) : visibleCandidates.length ? (
             <div className="candidate-grid">
-              {visibleCandidates.map((c) => (
-                <article key={`${c.id}-${c.specialization_id}`} className="candidate-card panel">
-                  <div className="candidate-top">
-                    <Avatar name={c.name} size="lg" />
-                    <b className="candidate-score tabular-nums">
-                      {c.skill_score}
-                      <small>/100</small>
-                    </b>
-                  </div>
+              {visibleCandidates.map((c) => {
+                const label =
+                  c.stack_name_ar ||
+                  stackName(c.stack_id, stacks, c.specialization_id, specializations);
+                return (
+                  <article
+                    key={`${c.id}-${c.stack_id || c.specialization_id}`}
+                    className="candidate-card panel"
+                  >
+                    <div className="candidate-top">
+                      <Avatar name={c.name} size="lg" />
+                      <b className="candidate-score tabular-nums">
+                        {c.skill_score}
+                        <small>/100</small>
+                      </b>
+                    </div>
 
-                  <h3>{c.name}</h3>
-                  <p>
-                    {c.major}
-                    {c.city ? ` · ${c.city}` : ''}
-                  </p>
+                    <h3>{c.name}</h3>
+                    <p>
+                      {c.major && c.major !== 'غير محدد' ? c.major : 'خريج'}
+                      {c.city ? ` · ${c.city}` : ''}
+                    </p>
 
-                  <div className="candidate-meta-row">
-                    <span className="badge success">
-                      <CheckCircle2 size={13} />
-                      {specializationName(c.specialization_id, specializations)}
-                    </span>
-                    <span className={`badge ${getIntegrityBadgeClass(c.integrity_level)}`}>
-                      <ShieldCheck size={12} />
-                      {c.integrity_level}
-                    </span>
-                  </div>
+                    <div className="candidate-meta-row">
+                      <span className="badge success">
+                        <CheckCircle2 size={13} />
+                        {label}
+                      </span>
+                      <span className={`badge ${getIntegrityBadgeClass(c.integrity_level)}`}>
+                        <ShieldCheck size={12} />
+                        {c.integrity_level}
+                      </span>
+                    </div>
 
-                  <p className="candidate-bio">
-                    {c.bio || c.task_title || 'خريج أثبت كفاءته العملية ويبحث عن بداية مهنية تصنع فرقاً.'}
-                  </p>
+                    {typeof c.mcq_correct_count === 'number' && (
+                      <p className="muted tabular-nums" style={{ fontSize: 12, marginTop: 6 }}>
+                        الأسئلة التطبيقية: <strong>{c.mcq_correct_count}/10</strong>
+                        {c.scores_breakdown
+                          ? ` · التشخيص ${c.scores_breakdown.debugging?.raw ?? 0}% · البناء ${c.scores_breakdown.implementation?.raw ?? 0}%`
+                          : ''}
+                      </p>
+                    )}
 
-                  <div className="candidate-actions">
-                    <Button
-                      onClick={() =>
-                        setOpenedProof({ graduateId: c.id, attemptId: c.attempt_id })
-                      }
-                    >
-                      <Eye size={16} />
-                      ملف إثبات الكفاءة وملخص الملاءمة
-                    </Button>
+                    <p className="candidate-bio">
+                      {c.bio || c.task_title || 'خريج أثبت كفاءته العملية ويبحث عن بداية مهنية تصنع فرقاً.'}
+                    </p>
 
-                    <Button
-                      variant={c.shortlisted ? '' : 'secondary'}
-                      onClick={() => toggleShortlist(c)}
-                    >
-                      <Bookmark size={16} fill={c.shortlisted ? 'currentColor' : 'none'} />
-                      {c.shortlisted ? 'في قائمتك المختصرة' : 'أضف إلى القائمة المختصرة'}
-                    </Button>
-                  </div>
-                </article>
-              ))}
+                    <div className="candidate-actions">
+                      <Button
+                        onClick={() =>
+                          setOpenedProof({ graduateId: c.id, attemptId: c.attempt_id })
+                        }
+                      >
+                        <Eye size={16} />
+                        ملف إثبات الكفاءة وملخص الملاءمة
+                      </Button>
+
+                      <Button
+                        variant={c.shortlisted ? '' : 'secondary'}
+                        onClick={() => toggleShortlist(c)}
+                      >
+                        <Bookmark size={16} fill={c.shortlisted ? 'currentColor' : 'none'} />
+                        {c.shortlisted ? 'في قائمتك المختصرة' : 'أضف إلى القائمة المختصرة'}
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           ) : (
             <Empty
               icon={Users}
-              title="مساحة تنتظر الكفاءات"
-              description="ستظهر ملفات الخريجين بعد اجتياز اختباراتهم العملية بدرجة 70 فأعلى وموافقتهم على الظهور."
+              title="لا يوجد مرشحون مطابقون لهذا الفلتر"
+              description="جرّب توسيع المسار أو التقنية، أو خفض الحد الأدنى للدرجة."
             />
           )}
 

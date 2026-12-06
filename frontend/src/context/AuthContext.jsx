@@ -21,7 +21,7 @@ const VIEW_TITLES = {
   saved: 'الفرص المحفوظة',
   candidates: 'اكتشف المواهب',
   company: 'فرص شركتي',
-  admin: 'إدارة التخصصات والبرومبت',
+  admin: 'لوحة الإدارة والتحكم',
   help: 'المساعدة والدعم',
 };
 
@@ -147,6 +147,38 @@ export function AuthProvider({ children }) {
     [user, refreshMe, notify]
   );
 
+  const startStackAssessment = useCallback(
+    async (stackId) => {
+      if (!user) {
+        setAuthModal({ mode: 'register' });
+        return;
+      }
+      if (user.role !== 'graduate') {
+        notify('الاختبار العملي مخصص لحسابات الخريجين.', 'error');
+        return;
+      }
+      if (loadingSpecId) return;
+
+      setLoadingSpecId(stackId);
+      try {
+        const res = await apiPost('/assessment/start', { stack_id: stackId });
+        setActiveAttempt(res.attempt);
+        await refreshMe();
+        if (res.resumed) {
+          notify('تم استئناف جلستك التقييمية النشطة من حيث توقفت.');
+        } else {
+          notify('بدأت الجلسة التقييمية: 10 أسئلة تطبيقية سريعة ثم المحرر العملي والدفاع الفوري.');
+        }
+        go('workspace');
+      } catch (err) {
+        notify(err.message, 'error');
+      } finally {
+        setLoadingSpecId('');
+      }
+    },
+    [user, loadingSpecId, refreshMe, notify, go]
+  );
+
   const startPracticalAssessment = useCallback(
     async (specializationId) => {
       if (!user) {
@@ -196,6 +228,8 @@ export function AuthProvider({ children }) {
 
   const value = {
     bootstrap,
+    tracks: bootstrap?.tracks || [],
+    stacks: bootstrap?.stacks || [],
     specializations: bootstrap?.specializations || [],
     opportunities: bootstrap?.opportunities || [],
     aiStatus: bootstrap?.ai || { provider: 'gemini', connected: false, model: '' },
@@ -228,6 +262,7 @@ export function AuthProvider({ children }) {
     dismissToast,
     logout,
     toggleSave,
+    startStackAssessment,
     startPracticalAssessment,
     openAttemptResult,
   };

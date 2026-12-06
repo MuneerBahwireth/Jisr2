@@ -18,15 +18,15 @@ import { Button, Empty, PageHead } from '../components/UI.jsx';
 import {
   formatCountdown,
   getIntegrityBadgeClass,
-  specializationName,
+  stackName,
+  trackName,
 } from '../utils/helpers.js';
 
 /**
- * Attempt Result & Remedial Plan Page (ported from Jisr-main/src/components/ResultScreen.tsx,
- * styled strictly in JISR Frontend's warm light design system).
+ * Attempt Result & Remedial Plan Page (v2.0 4-Axis Breakdown + Legacy Fallback).
  */
 export function AttemptResult() {
-  const { activeResult, me, user, setUser, specializations, go, notify, refreshMe } = useApp();
+  const { activeResult, me, user, setUser, tracks, stacks, specializations, go, notify, refreshMe } = useApp();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [enablingVisibility, setEnablingVisibility] = useState(false);
 
@@ -65,7 +65,46 @@ export function AttemptResult() {
   }
 
   const countdown = formatCountdown(remainingMs);
-  const specTitle = specializationName(attempt.specialization_id, specializations);
+  const specTitle = stackName(attempt.stack_id, stacks, attempt.specialization_id, specializations);
+  const parentTrackTitle = attempt.stack_id
+    ? trackName(stacks.find((s) => s.id === attempt.stack_id)?.track_id, tracks)
+    : '';
+  const breakdown = attempt.scores_breakdown || null;
+  const breakdownAxes = breakdown
+    ? [
+        {
+          key: 'mcq',
+          label: 'الأسئلة التطبيقية السريعة (20%)',
+          raw: breakdown.mcq?.raw ?? attempt.mcq_score ?? 0,
+          weighted: breakdown.mcq?.weighted ?? Math.round((attempt.mcq_score || 0) * 0.2 * 10) / 10,
+          extra:
+            typeof attempt.mcq_correct_count === 'number'
+              ? `${attempt.mcq_correct_count}/10 صحيحة`
+              : null,
+        },
+        {
+          key: 'debugging',
+          label: 'التشخيص وإصلاح الأخطاء (25%)',
+          raw: breakdown.debugging?.raw ?? 0,
+          weighted: breakdown.debugging?.weighted ?? 0,
+          extra: null,
+        },
+        {
+          key: 'implementation',
+          label: 'البناء العملي للميزة (40%)',
+          raw: breakdown.implementation?.raw ?? 0,
+          weighted: breakdown.implementation?.weighted ?? 0,
+          extra: null,
+        },
+        {
+          key: 'defense',
+          label: 'الدفاع الفوري 60 ثانية (15%)',
+          raw: breakdown.defense?.raw ?? 0,
+          weighted: breakdown.defense?.weighted ?? 0,
+          extra: null,
+        },
+      ]
+    : [];
 
   async function enableVisibilityNow() {
     if (!user) return;
@@ -79,6 +118,8 @@ export function AttemptResult() {
         specializations: user.specializations?.length
           ? user.specializations
           : [attempt.specialization_id],
+        selected_track_id: user.selected_track_id || null,
+        selected_stack_ids: user.selected_stack_ids || [],
         visible: true,
         company: user.company || '',
       });
@@ -97,7 +138,9 @@ export function AttemptResult() {
       <PageHead
         eyebrow="تقرير إثبات الكفاءة العملية"
         title={isPassed ? 'كفاءتك العملية تستحق أن تُرى!' : 'كل محاولة تبني خبرة أعمق'}
-        description={`${specTitle} · ${attempt.task_payload?.title || ''}`}
+        description={`${parentTrackTitle ? `${parentTrackTitle} · ` : ''}${specTitle} · ${
+          attempt.part2_task_payload?.title || attempt.task_payload?.title || ''
+        }`}
         action={
           <Button variant="secondary" onClick={() => go('assessments')}>
             <ArrowRight size={16} />
@@ -147,9 +190,13 @@ export function AttemptResult() {
 
             <h2>{user?.name}</h2>
             <p>
-              المهمة: <strong>{attempt.task_payload?.title}</strong> · زمن الدفاع:{' '}
-              <strong>{attempt.defense_time_used_sec ?? 0} ثانية</strong> · مغادرات التبويب:{' '}
-              {attempt.tab_switches_count} · محاولات اللصق: {attempt.paste_attempts_blocked}
+              التقنية: <strong>{specTitle}</strong> · زمن الدفاع:{' '}
+              <strong className="tabular-nums">{attempt.defense_time_used_sec ?? 0} ثانية</strong>
+              {typeof attempt.evaluation_duration_sec === 'number' && attempt.evaluation_duration_sec > 0
+                ? ` · زمن التصحيح: ${attempt.evaluation_duration_sec} ث`
+                : ''}{' '}
+              · مغادرات التبويب: {attempt.tab_switches_count} · محاولات اللصق:{' '}
+              {attempt.paste_attempts_blocked}
             </p>
           </div>
         </div>
@@ -180,12 +227,47 @@ export function AttemptResult() {
         </div>
       </section>
 
+      {/* 4-Axis Weighted Breakdown Panel (v2.0) */}
+      {breakdownAxes.length > 0 && (
+        <section className="panel detail-panel breakdown-panel">
+          <div className="breakdown-header">
+            <div>
+              <h3>تفصيل الدرجة الموزونة عبر المحاور الأربعة</h3>
+              <p className="muted" style={{ marginTop: 4 }}>
+                تُحسب الدرجة النهائية ({attempt.skill_score}/100) تلقائياً على الخادم وفق الأوزان الثابتة (20% + 25% + 40% + 15%).
+              </p>
+            </div>
+            <span className="badge neutral tabular-nums">عتبة التأهيل: 70/100</span>
+          </div>
+
+          <div className="breakdown-bars">
+            {breakdownAxes.map((axis) => (
+              <div className="breakdown-row" key={axis.key}>
+                <div className="breakdown-row-head">
+                  <span>{axis.label}</span>
+                  <span className="mono tabular-nums breakdown-row-score">
+                    {axis.extra ? `${axis.extra} · ` : ''}
+                    <strong>{axis.raw}%</strong>
+                  </span>
+                </div>
+                <div className="breakdown-track" aria-hidden="true">
+                  <div
+                    className={`breakdown-fill ${axis.raw >= 70 ? 'good' : axis.raw >= 50 ? 'mid' : 'low'}`}
+                    style={{ width: `${Math.max(4, Math.min(100, axis.raw))}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Passed Celebration Banner OR Failed Lock + Remedial Plan */}
       {isPassed ? (
         <div className="notice" style={{ margin: 0 }}>
           <ShieldCheck size={18} />
           <span>
-            اجتزت الاختبار العملي وسؤال الدفاع بدرجة <strong>{attempt.skill_score}/100</strong>. يمكنك الآن
+            اجتزت التقييم المتكامل بدرجة <strong>{attempt.skill_score}/100</strong>. يمكنك الآن
             التقديم المباشر على فرص «{specTitle}» داخل المنصة.
             {!user?.visible
               ? ' تذكير: فعّل خيار الظهور للشركات ليتمكن مسؤولو التوظيف من استعراض ملف إثبات كفاءتك.'

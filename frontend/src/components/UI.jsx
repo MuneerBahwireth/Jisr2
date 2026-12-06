@@ -93,6 +93,10 @@ export function SectionHead({ title, description, action }) {
 
 export function Modal({ children, title, close, wide = false, className = '', locked = false }) {
   const ref = useRef(null);
+  const closeRef = useRef(close);
+  const lockedRef = useRef(locked);
+  closeRef.current = close;
+  lockedRef.current = locked;
 
   useEffect(() => {
     const lastActive = document.activeElement;
@@ -100,7 +104,7 @@ export function Modal({ children, title, close, wide = false, className = '', lo
     document.body.style.overflow = 'hidden';
 
     const handleKey = (e) => {
-      if (e.key === 'Escape' && !locked && close) close();
+      if (e.key === 'Escape' && !lockedRef.current && closeRef.current) closeRef.current();
       if (e.key === 'Tab') {
         const focusables = ref.current?.querySelectorAll(
           'button:not([disabled]),input,select,textarea,a[href],[tabindex="0"]'
@@ -125,7 +129,7 @@ export function Modal({ children, title, close, wide = false, className = '', lo
       document.removeEventListener('keydown', handleKey);
       lastActive?.focus?.();
     };
-  }, [close, locked]);
+  }, []);
 
   return (
     <div

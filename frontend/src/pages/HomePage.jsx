@@ -32,7 +32,7 @@ function Journey() {
   const steps = [
     {
       title: 'عرّفنا عليك',
-      text: 'أضف تخصصك الجامعي والتخصصات التقنية التي تطمح إليها.',
+      text: 'أنشئ حسابك في ثوانٍ، ثم اختر مسارك وتقنيتك عند بدء التقييم أو من ملفك.',
       done: Boolean(user),
       action: () => (user ? go('profile') : setAuthModal({ mode: 'register' })),
     },
